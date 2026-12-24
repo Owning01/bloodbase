@@ -3,6 +3,8 @@
 Suite diferencial que corre **la misma secuencia de peticiones** contra los dos servidores
 y compara status, JSON normalizado y headers seleccionados.
 
+Resultados de rendimiento y build (Rust vs Blood): [`bench/BENCHMARK.md`](bench/BENCHMARK.md).
+
 ## Cómo correr
 
 Requisitos:

@@ -116,4 +116,25 @@ cuestionables:
 - El mensaje de error de JSON inválido emula a `serde_json` en sintaxis (no valida UTF-8
   de escapes de forma idéntica en casos exóticos).
 
+## Rendimiento vs Rust (resumen)
+
+Medido en la misma máquina; Rust release con LTO, Blood 0.0.19. Detalle en
+[`compare/bench/BENCHMARK.md`](compare/bench/BENCHMARK.md).
+
+| Métrica | Rust | Blood | Mejor |
+| --- | ---: | ---: | --- |
+| Líneas de código | 8.742 | 11.435 | Rust (−31 % líneas) |
+| Dependencias | 323 crates | 10 paquetes | Blood (32× menos) |
+| Build limpio | 101 s debug / 646 s release | 28 s | Blood (3,6× / 23×) |
+| Rebuild incremental | 2,5–6,5 s debug / 73–216 s release | 0,25 s | Blood (~10× / ~300–880×) |
+| Binario | 13,2 MB release | 9,5 MB | Blood (28 % menos) |
+| Arranque (frío / caliente) | 217 ms / 217 ms | 28 ms / 9 ms | Blood (7,8× / 23,6×) |
+| Memoria en reposo | 12,5 MB | 11,4 MB | Blood (9 % menos) |
+| REST SELECT 200 filas | 2,4 ms | 13,5 ms | Rust (5,7×) |
+| REST INSERT | 2,7 ms | 13,4 ms | Rust (5,0×) |
+| MCP run_sql | 1,0 ms | 8,2 ms | Rust (8,1×) |
+| REST paralelo (8 hilos) | 1.397 req/s | 71 req/s | Rust (19,6×) |
+| 8 consultas lentas en paralelo | 0,38 s | 2,48 s | Rust (6,5×) |
+| Storage upload / download 1 MB | 23,9 / 16,6 ms | 29,4 / 14,2 ms | ≈ empate (1,2× cada uno) |
+
 Ver [`compare/README.md`](compare/README.md) para la metodología completa.

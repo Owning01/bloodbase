@@ -1,0 +1,27 @@
+{
+ "rust_lines": 8742,
+ "rust_files": 20,
+ "rust_crates": 323,
+ "blood_lines": 11435,
+ "blood_files": 22,
+ "blood_pkgs": 10,
+ "rust_debug_exe_bytes": 22319104,
+ "rust_release_exe_bytes": 13246464,
+ "blood_exe_bytes": 9496904,
+ "rust_debug_clean_build_s": 101.0,
+ "rust_release_clean_build_s": 645.6,
+ "blood_clean_build_s": 28.0,
+ "rust_debug_inc_s": [
+  6.48,
+  2.48
+ ],
+ "rust_release_inc_s": [
+  72.84,
+  215.73
+ ],
+ "blood_inc_ms": [
+  465,
+  246,
+  244
+ ]
+}
