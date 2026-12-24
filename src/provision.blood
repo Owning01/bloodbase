@@ -1,0 +1,443 @@
+namespace bloodbase
+
+/// Generates project bootstrap SQL matching RustBase's provision.rs.
+pub fn bootstrap_sql(slug: str, grant_owner: bool) -> str {
+    let anon: str = "rb_${slug}_anon"
+    let auth: str = "rb_${slug}_authenticated"
+    let service: str = "rb_${slug}_service"
+    let owner: str = "rb_${slug}_owner"
+    let anon_i: str = quote_ident(anon)
+    let auth_i: str = quote_ident(auth)
+    let service_i: str = quote_ident(service)
+    let owner_i: str = quote_ident(owner)
+
+    let role_setup: str = "
+DO $$rb$$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${anon}') THEN
+    CREATE ROLE ${anon_i} NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${auth}') THEN
+    CREATE ROLE ${auth_i} NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${service}') THEN
+    CREATE ROLE ${service_i} NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${owner}') THEN
+    CREATE ROLE ${owner_i} NOLOGIN;
+  END IF;
+END
+$$rb$$;
+"
+    let grant_target: str = if grant_owner { owner_i.clone() } else { "CURRENT_USER".clone() }
+
+    let sql: str = "
+${role_setup}
+
+GRANT ${anon_i}, ${auth_i}, ${service_i} TO ${grant_target};
+
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE SCHEMA IF NOT EXISTS storage;
+CREATE SCHEMA IF NOT EXISTS rustbase;
+
+DO $$rb$$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'pgcrypto unavailable: %', SQLERRM;
+END
+$$rb$$;
+
+CREATE TABLE IF NOT EXISTS auth.users (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  email text NOT NULL UNIQUE,
+  encrypted_password text NOT NULL,
+  email_confirmed_at timestamptz,
+  raw_app_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  raw_user_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  role text NOT NULL DEFAULT 'authenticated',
+  token_version bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  last_sign_in_at timestamptz
+);
+
+-- Idempotent upgrade for projects created before session versioning.
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS token_version bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS auth.refresh_tokens (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  token_hash text NOT NULL UNIQUE,
+  expires_at timestamptz NOT NULL,
+  revoked boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS storage.buckets (
+  id text PRIMARY KEY,
+  name text NOT NULL UNIQUE,
+  public boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS storage.objects (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  bucket_id text NOT NULL REFERENCES storage.buckets(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  owner uuid,
+  mime_type text,
+  size_bytes bigint NOT NULL DEFAULT 0,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (bucket_id, name)
+);
+
+-- Applied migrations are recorded in the same database and transaction as the
+-- DDL. The control plane mirrors this table in SQLite for listing and search.
+CREATE TABLE IF NOT EXISTS rustbase.migrations (
+  id text PRIMARY KEY,
+  name text NOT NULL UNIQUE,
+  checksum text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
+LANGUAGE sql STABLE AS $$$$
+  SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$$$;
+
+CREATE OR REPLACE FUNCTION auth.role() RETURNS text
+LANGUAGE sql STABLE AS $$$$
+  SELECT NULLIF(current_setting('request.jwt.claim.role', true), '')
+$$$$;
+
+CREATE OR REPLACE FUNCTION auth.email() RETURNS text
+LANGUAGE sql STABLE AS $$$$
+  SELECT NULLIF(current_setting('request.jwt.claim.email', true), '')
+$$$$;
+
+CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb
+LANGUAGE sql STABLE AS $$$$
+  SELECT COALESCE(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb)
+$$$$;
+
+CREATE OR REPLACE FUNCTION rustbase.notify_change() RETURNS trigger
+LANGUAGE plpgsql AS $$$$
+DECLARE
+  payload jsonb;
+BEGIN
+  payload := jsonb_build_object(
+    'schema', TG_TABLE_SCHEMA,
+    'table', TG_TABLE_NAME,
+    'op', TG_OP,
+    'record', CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END,
+    'old_record', CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END,
+    'at', now()
+  );
+  IF length(payload::text) > 7900 THEN
+    payload := payload - 'record' - 'old_record';
+    payload := payload || jsonb_build_object('truncated', true);
+  END IF;
+  IF length(payload::text) > 7900 THEN
+    payload := jsonb_build_object(
+      'schema', TG_TABLE_SCHEMA,
+      'table', TG_TABLE_NAME,
+      'op', TG_OP,
+      'at', now(),
+      'truncated', true
+    );
+  END IF;
+  PERFORM pg_notify('rustbase_${slug}', payload::text);
+  RETURN COALESCE(NEW, OLD);
+END;
+$$$$;
+
+CREATE OR REPLACE FUNCTION rustbase.enable_realtime(tbl regclass) RETURNS void
+LANGUAGE plpgsql AS $$$$
+BEGIN
+  EXECUTE format(
+    'DROP TRIGGER IF EXISTS rustbase_realtime ON %s;
+     CREATE TRIGGER rustbase_realtime
+     AFTER INSERT OR UPDATE OR DELETE ON %s
+     FOR EACH ROW EXECUTE FUNCTION rustbase.notify_change();',
+    tbl, tbl
+  );
+END;
+$$$$;
+
+GRANT USAGE ON SCHEMA public, auth, storage, rustbase TO ${anon_i}, ${auth_i}, ${service_i};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${auth_i};
+GRANT ALL ON ALL TABLES IN SCHEMA public TO ${service_i};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${auth_i}, ${service_i};
+GRANT ALL ON ALL TABLES IN SCHEMA auth, storage, rustbase TO ${grant_target};
+GRANT ALL ON ALL SEQUENCES IN SCHEMA auth, storage, rustbase TO ${grant_target};
+
+-- Functions are executable by PUBLIC by default. Keep that grant only where a
+-- policy or the console needs it.
+REVOKE ALL ON FUNCTION rustbase.notify_change() FROM PUBLIC;
+REVOKE ALL ON FUNCTION rustbase.enable_realtime(regclass) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION rustbase.enable_realtime(regclass) TO ${grant_target}, ${service_i};
+
+REVOKE ALL ON FUNCTION auth.uid(), auth.role(), auth.email(), auth.jwt() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth.uid(), auth.role(), auth.email(), auth.jwt() TO ${anon_i}, ${auth_i}, ${service_i}, ${grant_target};
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ${grant_target} IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${auth_i};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${grant_target} IN SCHEMA public
+  GRANT ALL ON TABLES TO ${service_i};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${grant_target} IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO ${auth_i}, ${service_i};
+"
+    sql
+}
+
+test "bootstrap sql matches contract" {
+    let sql: str = bootstrap_sql("demo", true)
+    assert sql.contains("REVOKE ALL ON FUNCTION rustbase.enable_realtime(regclass) FROM PUBLIC")
+    assert sql.contains("REVOKE ALL ON FUNCTION auth.uid(), auth.role(), auth.email(), auth.jwt() FROM PUBLIC")
+    assert sql.contains("TO \"rb_demo_anon\", \"rb_demo_authenticated\", \"rb_demo_service\", \"rb_demo_owner\"")
+    assert sql.contains("GRANT \"rb_demo_anon\", \"rb_demo_authenticated\", \"rb_demo_service\" TO \"rb_demo_owner\"")
+    let ext: str = bootstrap_sql("demo", false)
+    assert ext.contains("TO CURRENT_USER")
+    assert ext.contains("ALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER")
+    assert ext.contains("CREATE SCHEMA IF NOT EXISTS auth;")
+}
+
+fn open_pg_pool(dsn: str) -> sql.pg.Pool fails { AppError } {
+    let r: std.Result<sql.pg.Pool, sql.Error> = try { sql.pg.Pool.open_url(dsn)? }
+    match r {
+        .Ok(p) => p,
+        .Err(_) => fail AppError.Internal { detail: "opening PostgreSQL pool failed" },
+    }
+}
+
+fn close_pg_pool(move pool: sql.pg.Pool) needs { std.sys.Host } {
+    sql.pg.Pool.close(move pool)
+}
+
+fn ensure_role(role: str, password: Option<str>) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<(), sql.Error> = try {
+        let exists: bool = sql.scalar<bool>("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", [sql.text(role)])?
+        if !exists {
+            let qi: str = quote_ident(role)
+            if password is .Some(_) {
+                let _ = sql.exec("CREATE ROLE ${qi} LOGIN", [])?
+            } else {
+                let _ = sql.exec("CREATE ROLE ${qi} NOLOGIN", [])?
+            }
+        }
+        match password {
+            .Some(pw) => {
+                let qi2: str = quote_ident(role)
+                let lit: str = quote_literal(pw)
+                let _ = sql.exec("ALTER ROLE ${qi2} WITH LOGIN PASSWORD ${lit}", [])?
+            },
+            .None => {},
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+fn try_grant_admin(owner: str, role: str) -> bool needs { sql.Db, sql.pg.Pg } {
+    let r: std.Result<i64, sql.Error> = try {
+        let oi: str = quote_ident(owner)
+        let ri: str = quote_ident(role)
+        sql.exec("GRANT ${ri} TO ${oi} WITH ADMIN OPTION", [])?
+    }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn try_exec_ignore(s: str) -> bool needs { sql.Db, sql.pg.Pg } {
+    let r: std.Result<i64, sql.Error> = try { sql.exec(s, [])? }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn role_exists(role: str) -> bool needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<bool, sql.Error> = try { sql.scalar<bool>("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", [sql.text(role)])? }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+fn provision_bootstrap(owner_dsn: str, slug: str) -> () needs { std.sys.Host } fails { AppError } {
+    let opool: sql.pg.Pool = open_pg_pool(owner_dsn)?
+    let res: std.Result<(), AppError> = try {
+        provide { sql.pg.Pooled(opool) } {
+            let script: str = bootstrap_sql(slug, true)
+            db_exec_script(script)?
+        }
+    }
+    match res {
+        .Ok(_) => { close_pg_pool(move opool) },
+        .Err(e) => { close_pg_pool(move opool); fail e },
+    }
+}
+
+pub fn provision_create(admin_url: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { std.sys.Host } fails { AppError } {
+    validate_slug(slug)?
+    let db_name: str = "rb_${slug}"
+    let owner_role: str = "rb_${slug}_owner"
+    let password: str = random_hex(24u64)?
+    let pool: sql.pg.Pool = open_pg_pool(admin_url)?
+    let res: std.Result<Project, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            ensure_role(owner_role, .Some(password.clone()))?
+            let anon_role: str = "rb_${slug}_anon"
+            let auth_role: str = "rb_${slug}_authenticated"
+            let service_role: str = "rb_${slug}_service"
+            ensure_role(anon_role, .None)?
+            ensure_role(auth_role, .None)?
+            ensure_role(service_role, .None)?
+            let _ = try_grant_admin(owner_role, anon_role)
+            let _ = try_grant_admin(owner_role, auth_role)
+            let _ = try_grant_admin(owner_role, service_role)
+            let exists: bool = db_scalar<bool>("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", [sql.text(db_name)])?
+            if !exists {
+                let dbi: str = quote_ident(db_name)
+                let oi: str = quote_ident(owner_role)
+                let _ = db_exec("CREATE DATABASE ${dbi} OWNER ${oi}", [])?
+            }
+            let owner_dsn: str = with_credentials(admin_url, owner_role, password, db_name)?
+            provision_bootstrap(owner_dsn, slug)?
+            let project_id: str = random_uuid_v4()?
+            let jwt_secret: [u8; 32] = random_key32()?
+            let aad_dsn: str = "project:${project_id}:dsn"
+            let dsn_encrypted: str = encrypt(master_key, owner_dsn, aad_dsn)?
+            let jwt_raw: str = encode_master_key(jwt_secret)
+            let aad_jwt: str = "project:${project_id}:jwt"
+            let jwt_encrypted: str = encrypt(master_key, jwt_raw, aad_jwt)?
+            let aad_pg: str = "project:${project_id}:pgadmin"
+            let admin_encrypted: str = encrypt(master_key, admin_url, aad_pg)?
+            let now: str = now_rfc3339()
+            let def_settings: ProjectSettings = ProjectSettings.default()
+            Project {
+                id: project_id,
+                name: name.clone(),
+                slug: slug.clone(),
+                db_name,
+                dsn_encrypted,
+                jwt_secret_encrypted: jwt_encrypted,
+                pg_admin_url_encrypted: .Some(admin_encrypted),
+                status: "active",
+                settings_json: ProjectSettings.to_json_str(def_settings),
+                created_at: now.clone(),
+                updated_at: now,
+            }
+        }
+    }
+    match res {
+        .Ok(project) => { close_pg_pool(move pool); project },
+        .Err(e) => { close_pg_pool(move pool); fail e },
+    }
+}
+
+pub fn provision_attach_external(dsn: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { std.sys.Host } fails { AppError } {
+    validate_slug(slug)?
+    let pool: sql.pg.Pool = open_pg_pool(dsn)?
+    let res: std.Result<Project, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let script: str = bootstrap_sql(slug, false)
+            db_exec_script(script)?
+            let anon_role: str = "rb_${slug}_anon"
+            let auth_role: str = "rb_${slug}_authenticated"
+            let service_role: str = "rb_${slug}_service"
+            let has_all: bool = role_exists(anon_role)? && role_exists(auth_role)? && role_exists(service_role)?
+            if !has_all {
+                fail AppError.BadRequest { msg: "external database is missing RustBase roles; connect with a superuser or CREATEROLE role" }
+            }
+            let project_id: str = random_uuid_v4()?
+            let jwt_secret: [u8; 32] = random_key32()?
+            let aad_dsn: str = "project:${project_id}:dsn"
+            let dsn_encrypted: str = encrypt(master_key, dsn, aad_dsn)?
+            let jwt_raw: str = encode_master_key(jwt_secret)
+            let aad_jwt: str = "project:${project_id}:jwt"
+            let jwt_encrypted: str = encrypt(master_key, jwt_raw, aad_jwt)?
+            let now: str = now_rfc3339()
+            let db_name: str = dsn_database(dsn) ?? "rb_${slug}"
+            let def_settings: ProjectSettings = ProjectSettings.default()
+            Project {
+                id: project_id,
+                name: name.clone(),
+                slug: slug.clone(),
+                db_name,
+                dsn_encrypted,
+                jwt_secret_encrypted: jwt_encrypted,
+                pg_admin_url_encrypted: .None,
+                status: "active",
+                settings_json: ProjectSettings.to_json_str(def_settings),
+                created_at: now.clone(),
+                updated_at: now,
+            }
+        }
+    }
+    match res {
+        .Ok(project) => { close_pg_pool(move pool); project },
+        .Err(e) => { close_pg_pool(move pool); fail e },
+    }
+}
+
+pub fn provision_destroy(admin_url: str, slug: str, db_name: str) -> () needs { std.sys.Host } fails { AppError } {
+    validate_slug(slug)?
+    let pool: sql.pg.Pool = open_pg_pool(admin_url)?
+    let res: std.Result<(), AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let lit: str = quote_literal(db_name)
+            let term: str = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ${lit}"
+            let _ = try_exec_ignore(term)
+            let dbi: str = quote_ident(db_name)
+            let drop_db: str = "DROP DATABASE IF EXISTS ${dbi}"
+            let r: std.Result<i64, sql.Error> = try { sql.exec(drop_db, [])? }
+            match r {
+                .Ok(_) => {},
+                .Err(e) => fail map_pg_err(e),
+            }
+            let roles = ["owner", "anon", "authenticated", "service"]
+            for role in roles {
+                let rn: str = "rb_${slug}_${role}"
+                let rni: str = quote_ident(rn)
+                let drop_role: str = "DROP ROLE IF EXISTS ${rni}"
+                let _ = try_exec_ignore(drop_role)
+            }
+        }
+    }
+    match res {
+        .Ok(_) => { close_pg_pool(move pool) },
+        .Err(e) => { close_pg_pool(move pool); fail e },
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+struct PgInfo {
+    version: str,
+    db: str,
+}
+
+pub fn provision_test_connection(dsn: str) -> str needs { std.sys.Host } fails { AppError } {
+    let pool: sql.pg.Pool = open_pg_pool(dsn)?
+    let res: std.Result<str, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let info: PgInfo = db_query_one<PgInfo>("SELECT version() AS version, current_database() AS db", [])?
+            "${info.db}: ${info.version}"
+        }
+    }
+    match res {
+        .Ok(v) => { close_pg_pool(move pool); v },
+        .Err(e) => { close_pg_pool(move pool); fail e },
+    }
+}
+
+pub fn provision_redact(dsn: str) -> str {
+    redact_dsn(dsn)
+}

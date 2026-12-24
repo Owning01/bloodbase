@@ -1,0 +1,461 @@
+namespace bloodbase
+
+const USER_COLS: str = "id::text AS id, email, raw_user_meta_data::text AS raw_user_meta_data, raw_app_meta_data::text AS raw_app_meta_data, token_version"
+
+@derive(sql.Row)
+struct UserRow {
+    id: str,
+    email: str,
+    raw_user_meta_data: str,
+    raw_app_meta_data: str,
+    token_version: i64,
+}
+
+@derive(sql.Row)
+struct UserWithPassword {
+    id: str,
+    email: str,
+    encrypted_password: str,
+    raw_user_meta_data: str,
+    raw_app_meta_data: str,
+    token_version: i64,
+}
+
+@derive(sql.Row)
+struct RefreshRow {
+    id: str,
+    user_id: str,
+    expired: bool,
+    revoked: bool,
+}
+
+pub fn auth_bearer(req: http.Request) -> Option<str> {
+    let value: str = req.header("authorization") ?? ""
+    if value.starts_with("Bearer ") {
+        let rest: str = value[7u64..value.len()].clone()
+        let t: str = rest.trim()
+        if t.is_empty() { return .None }
+        return .Some(t)
+    }
+    if value.starts_with("bearer ") {
+        let rest: str = value[7u64..value.len()].clone()
+        let t: str = rest.trim()
+        if t.is_empty() { return .None }
+        return .Some(t)
+    }
+    .None
+}
+
+pub fn auth_apikey_header(req: http.Request) -> Option<str> {
+    req.header("apikey")
+}
+
+fn authenticate_with(state: AppState, proj: ProjectCtx, bearer: Option<str>, apikey_token: Option<str>) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    match bearer {
+        .Some(token) => {
+            if token.starts_with("rb_") {
+                return authenticate_api_key(state, proj, token)?
+            }
+            let claims_r: std.Result<Claims, AppError> = try { decode_access_token(proj.jwt_secret, token)? }
+            let claims: Claims = match claims_r {
+                .Ok(c) => c,
+                .Err(_) => fail AppError.Unauthorized { msg: "invalid or expired access token" },
+            }
+            if claims.project_id != proj.project.id {
+                fail AppError.Unauthorized { msg: "token belongs to another project" }
+            }
+            let role: DbRole = parse_db_role(claims.role) ?? DbRole.Authenticated
+            if !is_uuid_str(claims.sub) {
+                fail AppError.Unauthorized { msg: "invalid access token subject" }
+            }
+            let cur_r: std.Result<Option<i64>, AppError> = try {
+                db_scalar_opt<i64>("SELECT token_version FROM auth.users WHERE id = $1", [sql.text(claims.sub)])?
+            }
+            let cur: Option<i64> = match cur_r {
+                .Ok(v) => v,
+                .Err(_) => {
+                    state_sql_error(state)
+                    fail AppError.Internal { detail: "validating session" }
+                },
+            }
+            match cur {
+                .Some(version) => {
+                    if version != claims.ver {
+                        fail AppError.Unauthorized { msg: "session was revoked; sign in again" }
+                    }
+                },
+                .None => fail AppError.Unauthorized { msg: "user no longer exists" },
+            }
+            let uid: Option<str> = .Some(claims.sub.clone())
+            let em: Option<str> = .Some(claims.email.clone())
+            AuthContext { role: role, user_id: uid, email: em, claims: .Some(claims) }
+        },
+        .None => {
+            match apikey_token {
+                .Some(key) => authenticate_api_key(state, proj, key)?,
+                .None => {
+                    if proj.settings.anon_role_enabled {
+                        AuthContext.anon()
+                    } else {
+                        fail AppError.Unauthorized { msg: "missing apikey or Authorization header" }
+                    }
+                },
+            }
+        },
+    }
+}
+
+pub fn authenticate(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    authenticate_with(state, proj, auth_bearer(req), auth_apikey_header(req))?
+}
+
+pub fn authenticate_ws(state: AppState, proj: ProjectCtx, req: http.Request, token_override: Option<str>, apikey_override: Option<str>) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let bearer: Option<str> = match token_override {
+        .Some(t) => .Some(t.clone()),
+        .None => auth_bearer(req),
+    }
+    let key: Option<str> = match apikey_override {
+        .Some(k) => .Some(k.clone()),
+        .None => auth_apikey_header(req),
+    }
+    authenticate_with(state, proj, bearer, key)?
+}
+
+pub fn authenticate_api_key(state: AppState, proj: ProjectCtx, token: str) -> AuthContext needs { std.sys.Host } fails { AppError } {
+    let (key_id, secret) = parse_api_key(token) ?? {
+        fail AppError.Unauthorized { msg: "invalid api key format" }
+    }
+    let found: std.Result<Option<ApiKeyRow>, AppError> = try { meta_find_api_key(state.meta_path, key_id)? }
+    let row_opt: Option<ApiKeyRow> = match found {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "loading api key" },
+    }
+    let row: ApiKeyRow = match row_opt {
+        .Some(r) => r,
+        .None => fail AppError.Unauthorized { msg: "unknown api key" },
+    }
+    if row.project_id != proj.project.id {
+        fail AppError.Unauthorized { msg: "api key belongs to another project" }
+    }
+    let hash: str = sha256_hex(secret)
+    if !constant_time_eq(hash, row.secret_hash) {
+        fail AppError.Unauthorized { msg: "invalid api key" }
+    }
+    let role: DbRole = parse_db_role(row.role) ?? DbRole.Anon
+    let _ = try { meta_touch_api_key(state.meta_path, row.id)? } catch { _ => {} }
+    AuthContext { role: role, user_id: .None, email: .None, claims: .None }
+}
+
+pub fn require_user(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    match ctx.user_id {
+        .Some(_) => {},
+        .None => fail AppError.Unauthorized { msg: "this endpoint requires a signed-in user" },
+    }
+    ctx
+}
+
+pub fn require_service(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    if !(ctx.role is DbRole.Service) {
+        fail AppError.Forbidden { msg: "this endpoint requires a service api key" }
+    }
+    ctx
+}
+
+pub fn validate_password(password: str) -> () fails { AppError } {
+    let n: u64 = std.text.char_count(password)
+    if n < 8u64 {
+        fail AppError.BadRequest { msg: "password must be at least 8 characters" }
+    }
+    if n > 128u64 || password.len() > 1024u64 {
+        fail AppError.BadRequest { msg: "password must be at most 128 characters" }
+    }
+}
+
+pub fn user_json(user: UserRow) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(user.id)))
+    pairs.push(("email", jstr(user.email)))
+    pairs.push(("user_metadata", json_parse_or_empty(user.raw_user_meta_data)))
+    pairs.push(("app_metadata", json_parse_or_empty(user.raw_app_meta_data)))
+    jobj(move pairs)
+}
+
+pub fn issue_tokens(state: AppState, proj: ProjectCtx, user: UserRow) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    let now_secs: i64 = now_ns / 1000000000i64
+    let expires_in: i64 = if proj.settings.jwt_expiry_secs < 60i64 { 60i64 } else { proj.settings.jwt_expiry_secs }
+    let exp_secs: i64 = now_secs + expires_in
+    let claims: Claims = Claims {
+        iss: "rustbase",
+        aud: "authenticated",
+        sub: user.id.clone(),
+        email: user.email.clone(),
+        role: "authenticated",
+        project_id: proj.project.id.clone(),
+        app_metadata: json_parse_or_empty(user.raw_app_meta_data),
+        user_metadata: json_parse_or_empty(user.raw_user_meta_data),
+        iat: now_secs.to_u64(),
+        exp: exp_secs.to_u64(),
+        ver: user.token_version,
+    }
+    let access_token: str = encode_access_token(proj.jwt_secret, claims)
+    let gen: GeneratedApiKey = generate_api_key()?
+    let refresh_token: str = gen.full
+    let refresh_hash: str = sha256_hex(refresh_token)
+    let refresh_secs: i64 = if proj.settings.refresh_expiry_secs < 300i64 { 300i64 } else { proj.settings.refresh_expiry_secs }
+    let refresh_exp: str = rfc3339_after_secs(refresh_secs)
+    let _ = db_exec("DELETE FROM auth.refresh_tokens WHERE user_id = $1 AND id NOT IN (SELECT id FROM auth.refresh_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT 9)", [sql.text(user.id)])?
+    let _ = db_exec("INSERT INTO auth.refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", [sql.text(user.id), sql.text(refresh_hash), sql.text(refresh_exp)])?
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("access_token", jstr(access_token)))
+    pairs.push(("refresh_token", jstr(refresh_token)))
+    pairs.push(("token_type", jstr("bearer")))
+    pairs.push(("expires_in", jint(expires_in)))
+    pairs.push(("user", user_json(user)))
+    jobj(move pairs)
+}
+
+pub fn h_signup(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    if !proj.settings.signup_enabled {
+        fail AppError.Forbidden { msg: "signup is disabled for this project" }
+    }
+    let body: std.json.Value = json_body_value(req)?
+    let email: str = match jget_str(body, "email") {
+        .Some(v) => to_ascii_lower(v.trim()),
+        .None => fail AppError.BadRequest { msg: "email is required" },
+    }
+    let password: str = jget_str(body, "password") ?? {
+        fail AppError.BadRequest { msg: "password is required" }
+    }
+    validate_password(password)?
+    if !is_valid_email(email) {
+        fail AppError.BadRequest { msg: "invalid email address" }
+    }
+    let metadata: std.json.Value = jget_opt(body, "data") ?? jobj(Vec.new<(str, std.json.Value)>())
+    validate_user_metadata(metadata)?
+    let hash: str = hash_password(password)?
+    let metadata_s: str = metadata.encode()
+    let ins_r: std.Result<UserRow, AppError> = try {
+        db_returning_one<UserRow>("INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data) VALUES ($1, $2, $3) RETURNING ${USER_COLS}", [sql.text(email), sql.text(hash), sql.text(metadata_s)])?
+    }
+    let user: UserRow = match ins_r {
+        .Ok(u) => u,
+        .Err(e) => match e {
+            AppError.Conflict { .. } => fail AppError.Conflict { msg: "email already registered" },
+            _ => fail e,
+        },
+    }
+    state_auth_event(state)
+    let tokens: std.json.Value = issue_tokens(state, proj, user)?
+    let _ = meta_audit(state.meta_path, "auth", "signup", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
+    http.Response.json(201u16, tokens)
+}
+
+pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let body: std.json.Value = json_body_value(req)?
+    let email: str = match jget_str(body, "email") {
+        .Some(v) => to_ascii_lower(v.trim()),
+        .None => fail AppError.BadRequest { msg: "email is required" },
+    }
+    let password: str = jget_str(body, "password") ?? {
+        fail AppError.BadRequest { msg: "password is required" }
+    }
+    if email.len() > 254u64 || !is_valid_email(email) {
+        fail AppError.Unauthorized { msg: "invalid email or password" }
+    }
+    let email_key: str = "auth-email:${proj.project.id}:${sha256_hex(email)}"
+    if !state_rate_check(state, email_key, 5u64) {
+        fail AppError.RateLimited
+    }
+    if password.len() > 1024u64 {
+        fail AppError.Unauthorized { msg: "invalid email or password" }
+    }
+    let email_hash: str = sha256_hex(email)
+    let locked_opt: std.Result<Option<str>, AppError> = try { meta_auth_locked_until(state.meta_path, proj.project.id, email_hash)? }
+    let locked_until: Option<str> = match locked_opt {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "checking auth lockout" },
+    }
+    match locked_until {
+        .Some(until) => {
+            let tr: std.Result<std.time.Timestamp, std.Malformed> = try { std.time.parse_rfc3339(until)? }
+            let locked: bool = match tr {
+                .Ok(t) => t.ns > std.sys.Clock.wall().ns,
+                .Err(_) => true,
+            }
+            if locked {
+                let _ = dummy_verify(password)
+                fail AppError.Unauthorized { msg: "invalid email or password" }
+            }
+            let _ = try { meta_clear_auth_failures(state.meta_path, proj.project.id, email_hash)? } catch { _ => {} }
+        },
+        .None => {},
+    }
+    let user_opt: Option<UserWithPassword> = db_query_opt<UserWithPassword>("SELECT ${USER_COLS}, encrypted_password FROM auth.users WHERE email = $1", [sql.text(email)])?
+    let user: UserWithPassword = match user_opt {
+        .Some(u) => u,
+        .None => {
+            let _ = dummy_verify(password)
+            fail AppError.Unauthorized { msg: "invalid email or password" }
+        },
+    }
+    let valid: bool = verify_password(password, user.encrypted_password)
+    if !valid {
+        let _ = try { meta_record_auth_failure(state.meta_path, proj.project.id, email_hash, state.config.auth_lockout_failures, state.config.auth_lockout_secs)? } catch { _ => {} }
+        let _ = meta_audit(state.meta_path, "auth", "auth.signin_failed", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
+        fail AppError.Unauthorized { msg: "invalid email or password" }
+    }
+    let _ = try { meta_clear_auth_failures(state.meta_path, proj.project.id, email_hash)? } catch { _ => {} }
+    let _ = db_exec("UPDATE auth.users SET last_sign_in_at = now() WHERE id = $1", [sql.text(user.id)])?
+    state_auth_event(state)
+    let urow: UserRow = UserRow {
+        id: user.id,
+        email: user.email,
+        raw_user_meta_data: user.raw_user_meta_data,
+        raw_app_meta_data: user.raw_app_meta_data,
+        token_version: user.token_version,
+    }
+    let tokens: std.json.Value = issue_tokens(state, proj, urow)?
+    http.Response.json(200u16, tokens)
+}
+
+pub fn h_refresh(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let body: std.json.Value = json_body_value(req)?
+    let token: str = jget_str(body, "refresh_token") ?? {
+        fail AppError.BadRequest { msg: "refresh_token is required" }
+    }
+    let hash: str = sha256_hex(token)
+    let tx: u64 = db_begin()?
+    let stage1: std.Result<RefreshRow, AppError> = try {
+        let row_opt: Option<RefreshRow> = db_tx_query_opt<RefreshRow>(tx, "SELECT id::text AS id, user_id::text AS user_id, (expires_at < now()) AS expired, revoked FROM auth.refresh_tokens WHERE token_hash = $1 FOR UPDATE", [sql.text(hash)])?
+        let row: RefreshRow = match row_opt {
+            .Some(r) => r,
+            .None => fail AppError.Unauthorized { msg: "invalid refresh token" },
+        }
+        if row.revoked {
+            let _ = db_tx_exec(tx, "UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1", [sql.text(row.user_id)])?
+            db_commit(tx)?
+            fail AppError.Unauthorized { msg: "refresh token reused" }
+        }
+        if row.expired {
+            fail AppError.Unauthorized { msg: "refresh token expired" }
+        }
+        let _ = db_tx_exec(tx, "UPDATE auth.refresh_tokens SET revoked = true WHERE id = $1", [sql.text(row.id)])?
+        row
+    }
+    let row: RefreshRow = match stage1 {
+        .Ok(r) => r,
+        .Err(e) => {
+            let _ = try { db_rollback(tx)? } catch { _ => {} }
+            fail e
+        },
+    }
+    let stage2: std.Result<Option<UserRow>, AppError> = try {
+        db_tx_query_opt<UserRow>(tx, "SELECT ${USER_COLS} FROM auth.users WHERE id = $1", [sql.text(row.user_id)])?
+    }
+    let user_opt: Option<UserRow> = match stage2 {
+        .Ok(v) => v,
+        .Err(e) => {
+            let _ = try { db_rollback(tx)? } catch { _ => {} }
+            fail e
+        },
+    }
+    let user: UserRow = match user_opt {
+        .Some(u) => u,
+        .None => {
+            let _ = try { db_rollback(tx)? } catch { _ => {} }
+            fail AppError.Unauthorized { msg: "user no longer exists" }
+        },
+    }
+    db_commit(tx)?
+    state_auth_event(state)
+    let tokens: std.json.Value = issue_tokens(state, proj, user)?
+    http.Response.json(200u16, tokens)
+}
+
+pub fn h_signout(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let body: std.json.Value = json_body_value(req)?
+    let all_sessions: bool = jget_bool(body, "all_sessions") ?? false
+    if all_sessions {
+        let ctx: AuthContext = require_user(state, proj, req)?
+        let user_id: str = match ctx.user_id {
+            .Some(v) => v,
+            .None => fail AppError.Unauthorized { msg: "missing user" },
+        }
+        let _ = db_exec("UPDATE auth.users SET token_version = token_version + 1, updated_at = now() WHERE id = $1", [sql.text(user_id)])?
+        let _ = db_exec("UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1", [sql.text(user_id)])?
+    } else {
+        match jget_str(body, "refresh_token") {
+            .Some(token) => {
+                let hash: str = sha256_hex(token)
+                let _ = db_exec("UPDATE auth.refresh_tokens SET revoked = true WHERE token_hash = $1", [sql.text(hash)])?
+            },
+            .None => {},
+        }
+    }
+    state_auth_event(state)
+    http.Response.empty(204u16)
+}
+
+pub fn h_get_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = require_user(state, proj, req)?
+    let user_id: str = match ctx.user_id {
+        .Some(v) => v,
+        .None => fail AppError.Unauthorized { msg: "missing user" },
+    }
+    let user_opt: Option<UserRow> = db_query_opt<UserRow>("SELECT ${USER_COLS} FROM auth.users WHERE id = $1", [sql.text(user_id)])?
+    let user: UserRow = match user_opt {
+        .Some(u) => u,
+        .None => fail AppError.NotFound { msg: "user not found" },
+    }
+    http.Response.json(200u16, user_json(user))
+}
+
+pub fn h_patch_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = require_user(state, proj, req)?
+    let user_id: str = match ctx.user_id {
+        .Some(v) => v,
+        .None => fail AppError.Unauthorized { msg: "missing user" },
+    }
+    let body: std.json.Value = json_body_value(req)?
+    match jget_str(body, "password") {
+        .Some(password) => {
+            let current: str = jget_str(body, "current_password") ?? {
+                fail AppError.BadRequest { msg: "current_password is required to change the password" }
+            }
+            let stored_opt: Option<str> = db_scalar_opt<str>("SELECT encrypted_password FROM auth.users WHERE id = $1", [sql.text(user_id)])?
+            let stored: str = match stored_opt {
+                .Some(s) => s,
+                .None => fail AppError.Unauthorized { msg: "user no longer exists" },
+            }
+            if !verify_password(current, stored) {
+                fail AppError.Unauthorized { msg: "current password is incorrect" }
+            }
+            validate_password(password)?
+            let hash: str = hash_password(password)?
+            let _ = db_exec("UPDATE auth.users SET encrypted_password = $1, token_version = token_version + 1, updated_at = now() WHERE id = $2", [sql.text(hash), sql.text(user_id)])?
+            let _ = db_exec("UPDATE auth.refresh_tokens SET revoked = true WHERE user_id = $1", [sql.text(user_id)])?
+        },
+        .None => {},
+    }
+    match jget_opt(body, "data") {
+        .Some(data) => {
+            validate_user_metadata(data)?
+            let ds: str = data.encode()
+            let _ = db_exec("UPDATE auth.users SET raw_user_meta_data = raw_user_meta_data || $1, updated_at = now() WHERE id = $2", [sql.text(ds), sql.text(user_id)])?
+        },
+        .None => {},
+    }
+    let user: UserRow = db_query_one<UserRow>("SELECT ${USER_COLS} FROM auth.users WHERE id = $1", [sql.text(user_id)])?
+    state_auth_event(state)
+    http.Response.json(200u16, user_json(user))
+}
+
+pub fn h_auth_health() -> http.Response {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("status", jstr("ok")))
+    pairs.push(("service", jstr("auth")))
+    http.Response.json(200u16, jobj(move pairs))
+}

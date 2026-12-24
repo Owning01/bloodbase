@@ -1,0 +1,272 @@
+namespace bloodbase
+
+pub fn map_pg_err(e: sql.Error) -> AppError needs { sql.pg.Pg } {
+    match sql.pg.Pg.last_server_error() {
+        .Some(se) => map_pg_server_error(se),
+        .None => map_sql_error(e),
+    }
+}
+
+fn db_out(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<sql.BatchOut, sql.Error> = try { sql.Db.run(scope, kind, s, params, 0u64)? }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+fn db_out_auto(kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    db_out(sql.TxScope.Auto, kind, s, params)?
+}
+
+fn db_rows(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.Rows needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    match db_out(scope, kind, s, params)? {
+        sql.BatchOut.Rows { rows } => rows,
+        _ => fail AppError.Internal { detail: "unexpected exec result" },
+    }
+}
+
+pub fn db_exec(s: str, params: [sql.Val]) -> i64 needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    match db_out_auto(sql.BatchKind.Exec, s, params)? {
+        sql.BatchOut.Exec { changes } => changes,
+        _ => fail AppError.Internal { detail: "unexpected query result" },
+    }
+}
+
+pub fn db_exec_script(s: str) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<(), sql.Error> = try { sql.Db.exec_script(s)? }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+pub fn db_begin() -> u64 needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<u64, sql.Error> = try { sql.Db.begin(sql.TxMode.Deferred)? }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+pub fn db_commit(tx_id: u64) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<(), sql.Error> = try { sql.Db.commit(tx_id)? }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+pub fn db_rollback(tx_id: u64) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<(), sql.Error> = try { sql.Db.rollback(tx_id)? }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+pub fn decode_rows_all<T: sql.Row>(rows: sql.Rows) -> Vec<T> fails { AppError } {
+    let n: u64 = rows.items.len()
+    let out: Vec<T> = Vec.with_capacity<T>(n)
+    if n == 0u64 { return out }
+    let cols: Vec<str> = T.columns()
+    let mr: std.Result<Vec<u32>, sql.Error> = try { sql.resolve_columns(cols.view_of(), rows.columns.view_of())? }
+    let map: Vec<u32> = match mr {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+    let mv: [u32] = map.view_of()
+    for i in 0u64..n {
+        let rr: std.Result<T, sql.Error> = try { T.from_indexed(rows.items[i], mv)? }
+        match rr {
+            .Ok(v) => out.push(move v),
+            .Err(e) => fail map_sql_error(e),
+        }
+    }
+    out
+}
+
+pub fn decode_rows_one<T: sql.Row>(rows: sql.Rows) -> T fails { AppError } {
+    let n: u64 = rows.items.len()
+    if n == 0u64 { fail AppError.Internal { detail: "row not found" } }
+    if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
+    let cols: Vec<str> = T.columns()
+    let mr: std.Result<Vec<u32>, sql.Error> = try { sql.resolve_columns(cols.view_of(), rows.columns.view_of())? }
+    let map: Vec<u32> = match mr {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+    let mv: [u32] = map.view_of()
+    let rr: std.Result<T, sql.Error> = try { T.from_indexed(rows.items[0u64], mv)? }
+    match rr {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn decode_rows_opt<T: sql.Row>(rows: sql.Rows) -> Option<T> fails { AppError } {
+    let n: u64 = rows.items.len()
+    if n == 0u64 { return .None }
+    if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
+    let cols: Vec<str> = T.columns()
+    let mr: std.Result<Vec<u32>, sql.Error> = try { sql.resolve_columns(cols.view_of(), rows.columns.view_of())? }
+    let map: Vec<u32> = match mr {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+    let mv: [u32] = map.view_of()
+    let rr: std.Result<T, sql.Error> = try { T.from_indexed(rows.items[0u64], mv)? }
+    match rr {
+        .Ok(v) => .Some(v),
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+fn scalar_from_rows<T: sql.FromVal>(rows: sql.Rows) -> T fails { AppError } {
+    let n: u64 = rows.items.len()
+    if n == 0u64 { fail AppError.Internal { detail: "row not found" } }
+    if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
+    if rows.items[0u64].vals.len() > 1u64 { fail AppError.Internal { detail: "more than one column returned" } }
+    if rows.items[0u64].vals.len() == 0u64 { fail AppError.Internal { detail: "no columns returned" } }
+    let rr: std.Result<T, sql.Error> = try { sql.FromVal.from_val(rows.items[0u64].vals[0u64])? }
+    match rr {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+fn scalar_opt_from_rows<T: sql.FromVal>(rows: sql.Rows) -> Option<T> fails { AppError } {
+    let n: u64 = rows.items.len()
+    if n == 0u64 { return .None }
+    if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
+    if rows.items[0u64].vals.len() > 1u64 { fail AppError.Internal { detail: "more than one column returned" } }
+    if rows.items[0u64].vals.len() == 0u64 { fail AppError.Internal { detail: "no columns returned" } }
+    let first = rows.items[0u64].vals[0u64]
+    if first is sql.Val.Null { return .None }
+    let rr: std.Result<T, sql.Error> = try { sql.FromVal.from_val(first)? }
+    match rr {
+        .Ok(v) => .Some(v),
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn db_query_as<T: sql.Row>(s: str, params: [sql.Val]) -> Vec<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Query, s, params)?
+    decode_rows_all<T>(rows)?
+}
+
+pub fn db_query_opt<T: sql.Row>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Query, s, params)?
+    decode_rows_opt<T>(rows)?
+}
+
+pub fn db_query_one<T: sql.Row>(s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Query, s, params)?
+    decode_rows_one<T>(rows)?
+}
+
+pub fn db_scalar<T: sql.FromVal>(s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Query, s, params)?
+    scalar_from_rows<T>(rows)?
+}
+
+pub fn db_scalar_opt<T: sql.FromVal>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Query, s, params)?
+    scalar_opt_from_rows<T>(rows)?
+}
+
+pub fn db_returning_all<T: sql.Row>(s: str, params: [sql.Val]) -> Vec<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Returning, s, params)?
+    decode_rows_all<T>(rows)?
+}
+
+pub fn db_returning_one<T: sql.Row>(s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Returning, s, params)?
+    decode_rows_one<T>(rows)?
+}
+
+pub fn db_returning_opt<T: sql.Row>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Returning, s, params)?
+    decode_rows_opt<T>(rows)?
+}
+
+pub fn db_tx_exec(tx_id: u64, s: str, params: [sql.Val]) -> i64 needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    match db_out(sql.TxScope.In(tx_id), sql.BatchKind.Exec, s, params)? {
+        sql.BatchOut.Exec { changes } => changes,
+        _ => fail AppError.Internal { detail: "unexpected query result" },
+    }
+}
+
+pub fn db_tx_query_as<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> Vec<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Query, s, params)?
+    decode_rows_all<T>(rows)?
+}
+
+pub fn db_tx_query_opt<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Query, s, params)?
+    decode_rows_opt<T>(rows)?
+}
+
+pub fn db_tx_query_one<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Query, s, params)?
+    decode_rows_one<T>(rows)?
+}
+
+pub fn db_tx_scalar<T: sql.FromVal>(tx_id: u64, s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Query, s, params)?
+    scalar_from_rows<T>(rows)?
+}
+
+pub fn db_tx_scalar_opt<T: sql.FromVal>(tx_id: u64, s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Query, s, params)?
+    scalar_opt_from_rows<T>(rows)?
+}
+
+pub fn db_tx_returning_one<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> T needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Returning, s, params)?
+    decode_rows_one<T>(rows)?
+}
+
+pub fn db_tx_returning_all<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> Vec<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Returning, s, params)?
+    decode_rows_all<T>(rows)?
+}
+
+pub fn db_tx_returning_opt<T: sql.Row>(tx_id: u64, s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: sql.Rows = db_rows(sql.TxScope.In(tx_id), sql.BatchKind.Returning, s, params)?
+    decode_rows_opt<T>(rows)?
+}
+
+pub fn binds_to_vals(binds: Vec<Option<str>>) -> Vec<sql.Val> {
+    let out: Vec<sql.Val> = Vec.new()
+    for i in 0u64..binds.len() {
+        match binds[i] {
+            .Some(s) => out.push(sql.text(s)),
+            .None => out.push(sql.null()),
+        }
+    }
+    out
+}
+
+pub fn opt_text_val(v: Option<str>) -> sql.Val {
+    match v {
+        .Some(s) => sql.text(s),
+        .None => sql.null(),
+    }
+}
+
+pub fn db_begin_readonly() -> u64 needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<u64, sql.Error> = try { sql.Db.begin(sql.TxMode.ReadOnly)? }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+pub fn db_exec_ignore(s: str, params: [sql.Val]) -> () needs { sql.Db, sql.pg.Pg } {
+    let r: std.Result<i64, AppError> = try { db_exec(s, params)? }
+    match r {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+}

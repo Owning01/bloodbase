@@ -1,0 +1,550 @@
+namespace bloodbase
+
+const PROTOCOL_VERSION: str = "2025-06-18"
+const MAX_BATCH: u64 = 50u64
+const TOOLS_JSON: str = "{\"tools\":[{\"name\":\"list_projects\",\"description\":\"Lista todos los proyectos con su estado y URLs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"create_project\",\"description\":\"Crea un proyecto PostgreSQL nuevo (modo provision) o conecta uno existente (modo external).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Nombre visible, por ejemplo Acme\"},\"mode\":{\"type\":\"string\",\"enum\":[\"provision\",\"external\"],\"default\":\"provision\"},\"dsn\":{\"type\":\"string\",\"description\":\"DSN requerido si mode=external\"}},\"required\":[\"name\"]}},{\"name\":\"delete_project\",\"description\":\"Borra un proyecto. Requiere confirm=true. Si es gestionado, borra la base y los roles.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\",\"description\":\"Slug del proyecto\"},\"confirm\":{\"type\":\"boolean\",\"const\":true}},\"required\":[\"confirm\"]}},{\"name\":\"project_info\",\"description\":\"Detalle del proyecto, URLs y ejemplos de conexión.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"list_tables\",\"description\":\"Lista las tablas del proyecto con su cantidad de columnas.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"describe_table\",\"description\":\"Muestra columnas, tipos y defaults de una tabla.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"table\":{\"type\":\"string\",\"description\":\"tabla o schema.tabla\"}},\"required\":[\"table\"]}},{\"name\":\"run_sql\",\"description\":\"Ejecuta SQL. Por defecto es read_only. Para escribir hay que pasar read_only=false explícito.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"sql\":{\"type\":\"string\"},\"read_only\":{\"type\":\"boolean\",\"default\":true}},\"required\":[\"sql\"]}},{\"name\":\"apply_migration\",\"description\":\"Aplica SQL versionado y lo registra en el historial del proyecto.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"sql\":{\"type\":\"string\"}},\"required\":[\"name\",\"sql\"]}},{\"name\":\"list_migrations\",\"description\":\"Historial de migraciones aplicadas.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"create_api_key\",\"description\":\"Emite una API key. El secreto se devuelve una sola vez.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"role\":{\"type\":\"string\",\"enum\":[\"anon\",\"authenticated\",\"service\"],\"default\":\"service\"}}}},{\"name\":\"list_api_keys\",\"description\":\"Lista API keys sin revelar secretos.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"create_bucket\",\"description\":\"Crea un bucket de storage.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"public\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"name\"]}},{\"name\":\"list_buckets\",\"description\":\"Lista los buckets del proyecto.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"create_user\",\"description\":\"Crea un usuario de auth con email y contraseña.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"password\":{\"type\":\"string\"},\"data\":{\"type\":\"object\"}},\"required\":[\"email\",\"password\"]}},{\"name\":\"list_users\",\"description\":\"Lista usuarios de auth.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}},{\"name\":\"enable_realtime\",\"description\":\"Instala el trigger de realtime en una tabla.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"},\"table\":{\"type\":\"string\"}},\"required\":[\"table\"]}},{\"name\":\"get_audit_log\",\"description\":\"Últimas acciones registradas.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"connection_info\",\"description\":\"URLs y ejemplos de cliente para el proyecto.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"project\":{\"type\":\"string\"}}}}]}"
+
+enum McpAccess {
+    Admin,
+    Scoped,
+}
+
+fn require_mcp(state: AppState, req: http.Request) -> std.Result<McpAccess, AppError> {
+    let token: str = match auth_bearer(req) {
+        .Some(t) => t,
+        .None => return .Err(AppError.Unauthorized { msg: "missing bearer token" }),
+    }
+    if constant_time_eq(token, state.config.admin_token) {
+        return .Ok(McpAccess.Admin)
+    }
+    match state.config.mcp_token {
+        .Some(scoped) => {
+            if constant_time_eq(token, scoped) {
+                return .Ok(McpAccess.Scoped)
+            }
+        },
+        .None => {},
+    }
+    .Err(AppError.Unauthorized { msg: "invalid bearer token" })
+}
+
+pub fn h_mcp_info() -> http.Response {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("name", jstr("rustbase")))
+    pairs.push(("version", jstr("0.1.0")))
+    pairs.push(("transport", jstr("streamable-http")))
+    pairs.push(("protocol", jstr(PROTOCOL_VERSION)))
+    pairs.push(("endpoint", jstr("/mcp")))
+    http.Response.json(200u16, jobj(move pairs))
+}
+
+fn rpc_error(id: std.json.Value, code: i64, message: str) -> std.json.Value {
+    let err_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    err_pairs.push(("code", jint(code)))
+    err_pairs.push(("message", jstr(message)))
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("jsonrpc", jstr("2.0")))
+    pairs.push(("id", id.clone()))
+    pairs.push(("error", jobj(move err_pairs)))
+    jobj(move pairs)
+}
+
+fn obj_with(move base: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    let n: u64 = jobj_len(base)
+    for i in 0u64..n {
+        let k: str = jobj_key_at(base, i) ?? ""
+        let v: std.json.Value = jobj_val_at(base, i) ?? jnull()
+        pairs.push((k, v))
+    }
+    pairs.push((key.clone(), value))
+    jobj(move pairs)
+}
+
+fn tool_result_json(text: str, is_error: bool) -> std.json.Value {
+    let item_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    item_pairs.push(("type", jstr("text")))
+    item_pairs.push(("text", jstr(text)))
+    let items: Vec<std.json.Value> = Vec.new()
+    items.push(jobj(move item_pairs))
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("content", jarr(move items)))
+    pairs.push(("isError", jbool(is_error)))
+    jobj(move pairs)
+}
+
+fn tool_definitions() -> std.json.Value {
+    let r: std.Result<std.json.Value, std.json.Bad> = try { std.json.Value.parse(TOOLS_JSON)? }
+    match r {
+        .Ok(v) => jget(v, "tools"),
+        .Err(_) => jarr(Vec.new<std.json.Value>()),
+    }
+}
+
+fn has_scope(configured: Vec<str>, name: str) -> bool {
+    for i in 0u64..configured.len() {
+        if configured[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn scope_allowed(configured: Vec<str>, allow_write: bool, tool: str, required: str) -> bool {
+    if has_scope(configured, tool) {
+        return true
+    }
+    if configured.len() == 0u64 {
+        if required == "read" {
+            return true
+        }
+        if required == "write" {
+            return allow_write
+        }
+        return false
+    }
+    if required == "read" {
+        return has_scope(configured, "read") || has_scope(configured, "write") || has_scope(configured, "admin")
+    }
+    if required == "write" {
+        return has_scope(configured, "write") || has_scope(configured, "admin")
+    }
+    if required == "admin" {
+        return has_scope(configured, "admin")
+    }
+    false
+}
+
+fn mcp_scope_allowed(state: AppState, tool: str, required: str) -> bool {
+    scope_allowed(state.config.mcp_scopes, state.config.mcp_allow_write, tool, required)
+}
+
+fn required_scope(name: str, args: std.json.Value) -> str {
+    if name == "list_projects" || name == "project_info" || name == "list_tables" || name == "describe_table" || name == "list_migrations" || name == "list_api_keys" || name == "list_buckets" || name == "list_users" || name == "get_audit_log" || name == "connection_info" {
+        return "read"
+    }
+    if name == "run_sql" {
+        let ro: bool = jget_bool(args, "read_only") ?? true
+        if ro {
+            return "read"
+        }
+        return "write"
+    }
+    if name == "create_project" || name == "delete_project" {
+        return "admin"
+    }
+    "write"
+}
+
+fn required_str(args: std.json.Value, key: str) -> str fails { AppError } {
+    match jget_str(args, key) {
+        .Some(v) => {
+            if v.trim().is_empty() {
+                fail AppError.BadRequest { msg: "${key} is required" }
+            }
+            v
+        },
+        .None => fail AppError.BadRequest { msg: "${key} is required" },
+    }
+}
+
+fn ensure_scoped_project(state: AppState, access: McpAccess, project: Project) -> () fails { AppError } {
+    if !(access is McpAccess.Scoped) || state.config.mcp_projects.len() == 0u64 {
+        return ()
+    }
+    for i in 0u64..state.config.mcp_projects.len() {
+        let item: str = state.config.mcp_projects[i]
+        if item == project.slug || item == project.id {
+            return ()
+        }
+    }
+    fail AppError.NotFound { msg: "project not found" }
+}
+
+fn resolve_project(state: AppState, args: std.json.Value, access: McpAccess) -> Project needs { std.sys.Host } fails { AppError } {
+    let pid: Option<str> = jget_str(args, "project_id")
+    let pslug: Option<str> = jget_str(args, "project")
+    let found: Option<Project> = match pid {
+        .Some(id) => meta_get_project(state.meta_path, id)?,
+        .None => match pslug {
+            .Some(slug) => meta_get_project_by_slug(state.meta_path, slug)?,
+            .None => fail AppError.BadRequest { msg: "project_id or project (slug) is required" },
+        },
+    }
+    let project: Project = match found {
+        .Some(p) => p,
+        .None => fail AppError.NotFound { msg: "project not found" },
+    }
+    ensure_scoped_project(state, access, project)?
+    project
+}
+
+fn resolve_runtime_ctx(state: AppState, args: std.json.Value, access: McpAccess) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+    let pid: Option<str> = jget_str(args, "project_id")
+    let pslug: Option<str> = jget_str(args, "project")
+    let proj: ProjectCtx = match pid {
+        .Some(id) => load_project_by_id(state.meta_path, state.master_key, id)?,
+        .None => match pslug {
+            .Some(slug) => load_project_by_slug(state.meta_path, state.master_key, slug)?,
+            .None => fail AppError.BadRequest { msg: "project_id or project (slug) is required" },
+        },
+    }
+    ensure_scoped_project(state, access, proj.project)?
+    proj
+}
+
+pub fn connection_info(proj: ProjectCtx, public_url: str) -> std.json.Value {
+    let base: str = "${public_url}/p/${proj.project.slug}"
+    let hdr_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    hdr_pairs.push(("apikey", jstr("<API_KEY>")))
+    hdr_pairs.push(("Authorization", jstr("Bearer <ACCESS_TOKEN o API_KEY>")))
+    let ex_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    ex_pairs.push(("list", jstr("curl '${base}/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'")))
+    ex_pairs.push(("insert", jstr("curl -X POST '${base}/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'")))
+    ex_pairs.push(("signup", jstr("curl -X POST '${base}/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'")))
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("project", jstr(proj.project.slug.clone())))
+    pairs.push(("rest_url", jstr("${base}/rest/v1")))
+    pairs.push(("auth_url", jstr("${base}/auth/v1")))
+    pairs.push(("storage_url", jstr("${base}/storage/v1")))
+    pairs.push(("realtime_url", jstr("${base}/realtime/v1/websocket")))
+    pairs.push(("headers", jobj(move hdr_pairs)))
+    pairs.push(("examples", jobj(move ex_pairs)))
+    jobj(move pairs)
+}
+
+fn runtime_tool_inner(state: AppState, proj: ProjectCtx, args: std.json.Value, name: str) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    if name == "list_tables" {
+        return introspect_tables()?
+    }
+    if name == "describe_table" {
+        let table: str = required_str(args, "table")?
+        let (schema, table_name): (str, str) = parse_table_ref(table)?
+        return introspect_columns(schema, table_name)?
+    }
+    if name == "run_sql" {
+        let query: str = required_str(args, "sql")?
+        let read_only: bool = jget_bool(args, "read_only") ?? true
+        let out: std.json.Value = execute_sql(proj, query, read_only)?
+        let audit_sql: str = take_chars(redact_sql_literals(query), 500u64)
+        let action: str = if read_only { "sql.read" } else { "sql.write" }
+        let _ = meta_audit(state.meta_path, "mcp", action, .Some(proj.project.id.clone()), .Some(audit_sql), .None)
+        return out
+    }
+    if name == "apply_migration" {
+        let migration_name: str = required_str(args, "name")?
+        let query: str = required_str(args, "sql")?
+        return apply_migration_inner(state, proj, migration_name, query, "mcp", .None)?
+    }
+    if name == "create_api_key" {
+        let key_name: str = jget_str(args, "name") ?? "agent key"
+        let role: str = jget_str(args, "role") ?? "service"
+        return create_api_key_inner(state, proj, key_name, role, "mcp", .None)?
+    }
+    if name == "create_bucket" {
+        let bucket_name: str = required_str(args, "name")?
+        let public: bool = jget_bool(args, "public") ?? false
+        return create_bucket_direct(proj, bucket_name, public)?
+    }
+    if name == "list_buckets" {
+        return list_buckets_direct(proj)?
+    }
+    if name == "create_user" {
+        let email: str = required_str(args, "email")?
+        let password: str = required_str(args, "password")?
+        let data: std.json.Value = jget_opt(args, "data") ?? jobj(Vec.new<(str, std.json.Value)>())
+        return create_user_inner(state, proj, email, password, data, "mcp", .None)?
+    }
+    if name == "list_users" {
+        let txt: str = list_users_inner()?
+        return parse_json_str(txt)?
+    }
+    if name == "enable_realtime" {
+        let table: str = required_str(args, "table")?
+        return enable_realtime_inner(state, proj, table, "mcp", .None)?
+    }
+    fail AppError.BadRequest { msg: "unknown tool: ${name}" }
+}
+
+fn call_runtime_tool(state: AppState, args: std.json.Value, access: McpAccess, name: str) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    let proj: ProjectCtx = resolve_runtime_ctx(state, args, access)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            runtime_tool_inner(state, proj, args, name)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            v
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+fn list_project_migrations_json(proj: ProjectCtx) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'checksum', checksum, 'applied_at', applied_at) ORDER BY applied_at), '[]'::jsonb)::text FROM rustbase.migrations", [])?
+            parse_json_str(txt)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            v
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    if access is McpAccess.Scoped {
+        if name == "delete_project" {
+            fail AppError.Forbidden { msg: "delete_project requires the admin token" }
+        }
+        let required: str = required_scope(name, args)
+        if !mcp_scope_allowed(state, name, required) {
+            fail AppError.Forbidden { msg: "the scoped MCP token cannot use ${name}; required scope: ${required}" }
+        }
+    }
+    if name == "list_projects" {
+        let projects: Vec<Project> = meta_list_projects(state.meta_path)?
+        let items: Vec<std.json.Value> = Vec.new()
+        for p in move projects {
+            let ok_r: std.Result<(), AppError> = try { ensure_scoped_project(state, access, p)? }
+            match ok_r {
+                .Ok(_) => items.push(project_json(p, state.config.public_url)),
+                .Err(_) => {},
+            }
+        }
+        return jarr(move items)
+    }
+    if name == "create_project" {
+        if (access is McpAccess.Scoped) && state.config.mcp_projects.len() > 0u64 {
+            fail AppError.Forbidden { msg: "a scoped token with RUSTBASE_MCP_PROJECTS cannot create projects" }
+        }
+        let project_name: str = required_str(args, "name")?
+        let mode: str = jget_str(args, "mode") ?? "provision"
+        let dsn: Option<str> = jget_str(args, "dsn")
+        return create_project_inner(state, project_name, mode, dsn, "mcp", .None)?
+    }
+    if name == "delete_project" {
+        let confirm: bool = jget_bool(args, "confirm") ?? false
+        if !confirm {
+            fail AppError.BadRequest { msg: "delete_project requires confirm: true" }
+        }
+        let project: Project = resolve_project(state, args, access)?
+        delete_project_inner(state, project.id, "mcp", .None)?
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("deleted", jstr(project.id.clone())))
+        pairs.push(("slug", jstr(project.slug.clone())))
+        return jobj(move pairs)
+    }
+    if name == "project_info" {
+        let project: Project = resolve_project(state, args, access)?
+        let value: std.json.Value = project_json(project, state.config.public_url)
+        let rt_r: std.Result<ProjectCtx, AppError> = try { load_project_by_id(state.meta_path, state.master_key, project.id)? }
+        match rt_r {
+            .Ok(proj) => {
+                let ci: std.json.Value = connection_info(proj, state.config.public_url)
+                return obj_with(move value, "connection", move ci)
+            },
+            .Err(_) => {},
+        }
+        return value
+    }
+    if name == "list_migrations" {
+        let project: Project = resolve_project(state, args, access)?
+        let rt_res: std.Result<std.json.Value, AppError> = try {
+            let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, project.id)?
+            list_project_migrations_json(proj)?
+        }
+        match rt_res {
+            .Ok(v) => return v,
+            .Err(_) => {},
+        }
+        let rows: Vec<MigrationRow> = meta_list_migrations(state.meta_path, project.id)?
+        let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+        for r in move rows {
+            let pairs: Vec<(str, std.json.Value)> = Vec.new()
+            pairs.push(("id", jstr(r.id.clone())))
+            pairs.push(("name", jstr(r.name.clone())))
+            pairs.push(("checksum", jstr(r.checksum.clone())))
+            pairs.push(("applied_at", jstr(r.applied_at.clone())))
+            items.push(jobj(move pairs))
+        }
+        return jarr(move items)
+    }
+    if name == "list_api_keys" {
+        let project: Project = resolve_project(state, args, access)?
+        let rows: Vec<ApiKeyRow> = meta_list_api_keys(state.meta_path, project.id)?
+        let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+        for r in move rows {
+            let pairs: Vec<(str, std.json.Value)> = Vec.new()
+            pairs.push(("name", jstr(r.name.clone())))
+            pairs.push(("key_id", jstr(r.key_id.clone())))
+            pairs.push(("role", jstr(r.role.clone())))
+            pairs.push(("last_used_at", jopt_str(r.last_used_at)))
+            pairs.push(("created_at", jstr(r.created_at.clone())))
+            items.push(jobj(move pairs))
+        }
+        return jarr(move items)
+    }
+    if name == "get_audit_log" {
+        let limit_raw: i64 = jget_i64(args, "limit") ?? 50i64
+        let limit: i64 = if limit_raw < 1i64 { 1i64 } else if limit_raw > 500i64 { 500i64 } else { limit_raw }
+        let project_id: Option<str> = if (access is McpAccess.Scoped) && state.config.mcp_projects.len() > 0u64 {
+            let has_pid: bool = match jget_opt(args, "project_id") {
+                .Some(_) => true,
+                .None => false,
+            }
+            let has_pslug: bool = match jget_opt(args, "project") {
+                .Some(_) => true,
+                .None => false,
+            }
+            if !has_pid && !has_pslug {
+                fail AppError.Forbidden { msg: "project_id is required for this MCP token" }
+            }
+            .Some(resolve_project(state, args, access)?.id)
+        } else {
+            jget_str(args, "project_id")
+        }
+        let rows: Vec<AuditRow> = meta_list_audit(state.meta_path, limit, 0i64, project_id)?
+        let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+        for r in move rows {
+            let pairs: Vec<(str, std.json.Value)> = Vec.new()
+            pairs.push(("at", jstr(r.at.clone())))
+            pairs.push(("actor", jstr(r.actor.clone())))
+            pairs.push(("action", jstr(r.action.clone())))
+            pairs.push(("project_id", jopt_str(r.project_id)))
+            pairs.push(("detail", jopt_str(r.detail)))
+            pairs.push(("ip", jopt_str(r.ip)))
+            items.push(jobj(move pairs))
+        }
+        return jarr(move items)
+    }
+    if name == "connection_info" {
+        let proj: ProjectCtx = resolve_runtime_ctx(state, args, access)?
+        return connection_info(proj, state.config.public_url)
+    }
+    let known_runtime: bool = name == "list_tables" || name == "describe_table" || name == "run_sql" || name == "apply_migration" || name == "create_api_key" || name == "create_bucket" || name == "list_buckets" || name == "create_user" || name == "list_users" || name == "enable_realtime"
+    if !known_runtime {
+        fail AppError.BadRequest { msg: "unknown tool: ${name}" }
+    }
+    return call_runtime_tool(state, args, access, name)?
+}
+
+fn handle_one(state: AppState, request: std.json.Value, access: McpAccess) -> Option<std.json.Value> needs { std.sys.Host } {
+    let id: std.json.Value = match jget_opt(request, "id") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let method_opt: Option<str> = jget_str(request, "method")
+    let method: str = match method_opt {
+        .Some(m) => m,
+        .None => return .Some(rpc_error(id, -32600i64, "invalid request: missing method")),
+    }
+    let params: std.json.Value = jget_opt(request, "params") ?? jobj(Vec.new<(str, std.json.Value)>())
+    let result: std.json.Value = if method == "initialize" {
+        let lc_pairs: Vec<(str, std.json.Value)> = Vec.new()
+        lc_pairs.push(("listChanged", jbool(false)))
+        let tools_obj: std.json.Value = jobj(move lc_pairs)
+        let caps_pairs: Vec<(str, std.json.Value)> = Vec.new()
+        caps_pairs.push(("tools", tools_obj))
+        let server_pairs: Vec<(str, std.json.Value)> = Vec.new()
+        server_pairs.push(("name", jstr("rustbase")))
+        server_pairs.push(("version", jstr("0.1.0")))
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("protocolVersion", jstr(PROTOCOL_VERSION)))
+        pairs.push(("capabilities", jobj(move caps_pairs)))
+        pairs.push(("serverInfo", jobj(move server_pairs)))
+        pairs.push(("instructions", jstr("RustBase administra proyectos PostgreSQL. Usa list_projects, create_project, apply_migration y create_api_key para levantar un backend completo.")))
+        jobj(move pairs)
+    } else if method == "notifications/initialized" {
+        return .None
+    } else if method == "ping" {
+        jobj(Vec.new<(str, std.json.Value)>())
+    } else if method == "tools/list" {
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("tools", tool_definitions()))
+        jobj(move pairs)
+    } else if method == "tools/call" {
+        let name: str = jget_str(params, "name") ?? ""
+        let arguments: std.json.Value = jget_opt(params, "arguments") ?? jobj(Vec.new<(str, std.json.Value)>())
+        let call_res: std.Result<std.json.Value, AppError> = try { call_tool(state, name, arguments, access)? }
+        match call_res {
+            .Ok(value) => {
+                let encoded: str = value.encode()
+                let pretty: std.Result<str, std.json.Bad> = try { std.json.format_pretty(encoded)? }
+                let text: str = match pretty {
+                    .Ok(v) => v,
+                    .Err(_) => encoded.clone(),
+                }
+                tool_result_json(text, false)
+            },
+            .Err(err) => tool_result_json(err.public_message().clone(), true),
+        }
+    } else {
+        return .Some(rpc_error(id, -32601i64, "method not found: ${method}"))
+    };
+    let out_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    out_pairs.push(("jsonrpc", jstr("2.0")))
+    out_pairs.push(("id", id.clone()))
+    out_pairs.push(("result", result))
+    .Some(jobj(move out_pairs))
+}
+
+pub fn h_mcp_endpoint(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } {
+    let access: McpAccess = match require_mcp(state, req) {
+        .Ok(a) => a,
+        .Err(err) => {
+            let pairs: Vec<(str, std.json.Value)> = Vec.new()
+            pairs.push(("error", jstr(err.public_message())))
+            return http.Response.json(err.status(), jobj(move pairs))
+        },
+    }
+    let body_r: std.Result<std.json.Value, AppError> = try { json_body_value(req)? }
+    let body: std.json.Value = match body_r {
+        .Ok(v) => v,
+        .Err(e) => return error_response(e),
+    }
+    let requests: Vec<std.json.Value> = Vec.new()
+    let is_batch: bool = false
+    match body {
+        std.json.Value.List { items } => {
+            is_batch = true
+            for i in 0u64..items.len() {
+                requests.push(items.slice(i, i + 1u64)[0].clone())
+            }
+        },
+        _ => requests.push(body.clone()),
+    }
+    if requests.len() > MAX_BATCH {
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("error", jstr("batch too large; maximum 50 requests")))
+        return http.Response.json(400u16, jobj(move pairs))
+    }
+    let responses: Vec<std.json.Value> = Vec.new()
+    for request in move requests {
+        match handle_one(state, request, access) {
+            .Some(resp) => responses.push(resp),
+            .None => {},
+        }
+    }
+    if responses.len() == 0u64 {
+        return http.Response.no_content()
+    }
+    if is_batch {
+        return http.Response.json(200u16, jarr(move responses))
+    }
+    http.Response.json(200u16, responses[0u64].clone())
+}

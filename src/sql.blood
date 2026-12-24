@@ -1,0 +1,89 @@
+namespace bloodbase
+
+const MAX_SQL_ROWS: u64 = 5000u64
+
+fn trim_sql_text(sql_text: str) -> str {
+    let t: str = sql_text.trim()
+    while t.ends_with(";") {
+        t = t[0u64..(t.len() - 1u64)].trim().clone()
+    }
+    t
+}
+
+pub fn execute_sql(proj: ProjectCtx, sql_text: str, read_only: bool) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let trimmed: str = trim_sql_text(sql_text)
+    if trimmed.is_empty() {
+        fail AppError.BadRequest { msg: "sql is empty" }
+    }
+    if trimmed.len() > 1048576u64 {
+        fail AppError.PayloadTooLarge
+    }
+    match blocked_sql_feature(trimmed) {
+        .Some(feature) => fail AppError.Forbidden { msg: "statement uses a blocked feature: ${feature}" },
+        .None => {},
+    }
+    if !single_statement(trimmed) {
+        fail AppError.BadRequest { msg: "the console accepts one statement at a time" }
+    }
+    let started: u64 = now_ms_u64()
+    if read_only {
+        if !is_read_only_sql(trimmed) {
+            fail AppError.BadRequest { msg: "read_only is true but the statement is not a read query" }
+        }
+        let wrapped: str = "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb) FROM (SELECT * FROM (${trimmed}) _user LIMIT 5001) _rb"
+        let tx: u64 = db_begin_readonly()?
+        let res: std.Result<std.json.Value, AppError> = try {
+            let txt: str = db_tx_scalar<str>(tx, wrapped, [])?
+            let parsed: std.json.Value = parse_json_str(txt)?
+            db_commit(tx)?
+            parsed
+        }
+        let rows: std.json.Value = match res {
+            .Ok(v) => v,
+            .Err(e) => {
+                let _ = try { db_rollback(tx)? } catch { _ => {} }
+                fail e
+            },
+        }
+        let duration_ms: u64 = now_ms_u64() - started
+        let truncated: bool = false
+        let n: u64 = jarr_len(rows)
+        let rows_final: std.json.Value = if n > MAX_SQL_ROWS {
+            let items: Vec<std.json.Value> = Vec.new()
+            for i in 0u64..MAX_SQL_ROWS {
+                items.push(jarr_at(rows, i) ?? jnull())
+            }
+            truncated = true
+            jarr(move items)
+        } else {
+            rows
+        }
+        let row_count: u64 = jarr_len(rows_final)
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("rows", rows_final))
+        pairs.push(("row_count", juint(row_count)))
+        pairs.push(("truncated", jbool(truncated)))
+        pairs.push(("duration_ms", juint(duration_ms)))
+        return jobj(move pairs)
+    }
+    let changes: i64 = db_exec(trimmed, [])?
+    let duration_ms: u64 = now_ms_u64() - started
+    let empty_rows: Vec<std.json.Value> = Vec.new()
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("rows", jarr(move empty_rows)))
+    pairs.push(("row_count", jint(changes)))
+    pairs.push(("duration_ms", juint(duration_ms)))
+    jobj(move pairs)
+}
+
+pub fn introspect_tables() -> std.json.Value needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.schema, _rb.name), '[]'::jsonb) FROM (SELECT c.table_schema AS schema, c.table_name AS name, (SELECT count(*) FROM information_schema.columns col WHERE col.table_schema = c.table_schema AND col.table_name = c.table_name) AS columns FROM information_schema.tables c WHERE c.table_type = 'BASE TABLE' AND c.table_schema NOT IN ('pg_catalog', 'information_schema')) _rb", [])?
+    parse_json_str(txt)?
+}
+
+pub fn introspect_columns(schema: str, table: str) -> std.json.Value needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    validate_ident(schema)?
+    validate_ident(table)?
+    let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.position), '[]'::jsonb) FROM (SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS default_value, ordinal_position AS position FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2) _rb", [sql.text(schema), sql.text(table)])?
+    parse_json_str(txt)?
+}

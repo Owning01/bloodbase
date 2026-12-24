@@ -1,0 +1,121 @@
+[PASS] healthz
+[PASS] healthz payload
+[PASS] readyz
+[PASS] readyz payload
+[PASS] metrics requires admin
+[PASS] metrics admin
+[PASS] metrics content
+[PASS] mcp info
+[PASS] mcp info payload
+[PASS] healthz reqid
+[PASS] X-Request-Id echo
+[PASS] security headers present
+[PASS] COOP/CORP present
+[PASS] CSP present
+[PASS] permissions policy
+[PASS] healthz generated reqid
+[PASS] X-Request-Id generated
+[PASS] 404 unknown route
+[PASS] 404 error shape
+[PASS] 405 method not allowed
+[PASS] 405 Allow header
+[PASS] ui index
+[PASS] ui index html
+[PASS] ui app.js
+[PASS] ui app.js size
+[PASS] ui styles.css
+[PASS] ui styles.css size
+[PASS] admin health
+[PASS] admin health payload
+[PASS] create project
+[PASS] project create payload
+[PASS] get project
+[PASS] get project payload
+[PASS] list projects
+[PASS] list projects contains
+[PASS] patch project settings
+[PASS] settings normalized
+[PASS] settings reject cors not array
+[PASS] settings reject cors with path
+[PASS] settings reject cors bad scheme
+[PASS] settings reject max_rows out of range
+[PASS] settings reject max_rows not int
+[PASS] settings reject realtime not bool
+[PASS] apply migration
+[PASS] migration payload
+[PASS] migration idempotent
+[PASS] migration idempotent flag
+[PASS] migration checksum conflict
+[PASS] migration rejects tx control
+[PASS] migration rejects DO
+[PASS] migration empty name
+[PASS] migration empty sql
+[PASS] list migrations
+[PASS] migrations list contains init
+[PASS] list tables
+[PASS] tables contain todos
+[PASS] describe table
+[PASS] describe columns
+[PASS] describe invalid ident
+[PASS] run_sql read
+[PASS] run_sql read payload
+[PASS] run_sql write
+[PASS] run_sql write payload
+[PASS] run_sql write rejected read_only default
+[PASS] run_sql blocked feature
+[PASS] run_sql multi statement
+[PASS] run_sql empty
+[PASS] create service key
+[PASS] service key payload
+[PASS] create anon key
+[PASS] create invalid role key
+[PASS] list keys
+[PASS] list keys shape
+[PASS] create temp key
+[PASS] delete key
+[PASS] delete key again 404
+[PASS] admin create user
+[PASS] admin create user payload
+[PASS] admin list users
+[PASS] admin list users contains
+[PASS] admin create duplicate user
+[PASS] admin create bucket
+[PASS] admin create bucket payload
+[PASS] admin list buckets
+[PASS] admin list buckets contains
+[PASS] admin enable realtime
+[PASS] enable realtime payload
+[PASS] enable realtime missing table
+[PASS] admin audit
+[PASS] audit filtered list
+[PASS] audit actions present
+[PASS] mcp config
+[PASS] mcp config payload
+[PASS] signup
+[PASS] signup payload
+[PASS] signup duplicate
+[PASS] signin
+[PASS] signin tokens
+[PASS] signin wrong password
+[PASS] get user
+[PASS] get user payload
+[PASS] patch user data
+[PASS] patch data merge
+[PASS] patch password wrong current
+[PASS] patch password ok
+[PASS] patch password payload
+[PASS] old access token revoked after password change
+[PASS] signin new password
+[PASS] refresh ok
+[PASS] refresh rotated token
+[PASS] refresh reuse rejected
+[PASS] refresh family revoked after reuse
+[PASS] signin for rest
+[PASS] auth health
+[PASS] auth health payload
+[PASS] signout refresh token
+[PASS] refresh after signout
+[PASS] signin for all_sessions
+[PASS] signout all sessions
+[PASS] access revoked after all sessions
+AUTH_PHASE_DONE fails= 0

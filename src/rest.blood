@@ -1,0 +1,475 @@
+namespace bloodbase
+
+@derive(sql.Row)
+struct ColTypeRow {
+    attname: str,
+    coltype: str,
+}
+
+@derive(sql.Row)
+struct RpcSigRow {
+    proargnames: Option<str>,
+    argtypes: str,
+}
+
+fn is_reserved_param(key: str) -> bool {
+    key == "select" || key == "order" || key == "limit" || key == "offset" || key == "count"
+}
+
+fn prefer_minimal(req: http.Request) -> bool {
+    match req.header("prefer") {
+        .Some(v) => to_ascii_lower(v).contains("return=minimal"),
+        .None => false,
+    }
+}
+
+fn prefer_merge_duplicates(req: http.Request) -> bool {
+    match req.header("prefer") {
+        .Some(v) => to_ascii_lower(v).contains("resolution=merge-duplicates"),
+        .None => false,
+    }
+}
+
+pub fn param_cast(index: u64, column_type: str) -> str fails { AppError } {
+    if column_type.contains(";") || column_type.contains("--") || column_type.contains("/*") {
+        fail AppError.Internal { detail: "unexpected type name from pg_catalog" }
+    }
+    let out: str = "($"
+    out.push_u64(index)
+    out.push("::text)::")
+    out.push(column_type)
+    out
+}
+
+pub fn rest_load_column_types(schema: str, table: str) -> Vec<(str, str)> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let rows: Vec<ColTypeRow> = db_query_as<ColTypeRow>("SELECT a.attname AS attname, format_type(a.atttypid, a.atttypmod) AS coltype FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped", [sql.text(schema), sql.text(table)])?
+    if rows.len() == 0u64 {
+        fail AppError.NotFound { msg: "table ${schema}.${table} not found" }
+    }
+    let out: Vec<(str, str)> = Vec.new()
+    for i in 0u64..rows.len() {
+        let r = rows[i]
+        out.push((r.attname.clone(), r.coltype.clone()))
+    }
+    out
+}
+
+fn column_type_opt(types: Vec<(str, str)>, column: str) -> Option<str> {
+    for i in 0u64..types.len() {
+        let t = types[i]
+        if t.0 == column {
+            return .Some(t.1.clone())
+        }
+    }
+    .None
+}
+
+fn require_column_type(types: Vec<(str, str)>, column: str) -> str fails { AppError } {
+    match column_type_opt(types, column) {
+        .Some(t) => t,
+        .None => fail AppError.BadRequest { msg: "column not found: ${column}" },
+    }
+}
+
+fn build_select_list(sel: str) -> str fails { AppError } {
+    let select: str = sel.trim()
+    if select.is_empty() || select == "*" {
+        return "_rb.*"
+    }
+    let parts: Vec<str> = Vec.new()
+    for column_v in select.split(",") {
+        let column: str = column_v.trim().clone()
+        if column == "*" {
+            parts.push("_rb.*")
+            continue
+        }
+        if column.contains(":") {
+            fail AppError.BadRequest { msg: "column aliases are not supported" }
+        }
+        validate_ident(column)?
+        parts.push("_rb.${quote_ident(column)}")
+    }
+    join_strs(parts, ", ")
+}
+
+fn build_order(order_opt: Option<str>) -> str fails { AppError } {
+    match order_opt {
+        .None => return "",
+        .Some(order) => {
+            let parts: Vec<str> = Vec.new()
+            for item_v in order.split(",") {
+                let item: str = item_v.trim().clone()
+                if item.is_empty() { continue }
+                let column: str = ""
+                let direction: str = ""
+                match split_once_owned(item, ".") {
+                    .Some(kv) => {
+                        column = kv.0
+                        direction = kv.1
+                    },
+                    .None => {
+                        column = item
+                        direction = "asc"
+                    },
+                }
+                validate_ident(column)?
+                let dlow: str = to_ascii_lower(direction)
+                let dsql: str = if dlow == "asc" {
+                    "ASC"
+                } else if dlow == "desc" {
+                    "DESC"
+                } else {
+                    fail AppError.BadRequest { msg: "invalid order direction: ${dlow}" }
+                }
+                parts.push("_rb.${quote_ident(column)} ${dsql}")
+            }
+            if parts.len() == 0u64 {
+                ""
+            } else {
+                " ORDER BY ${join_strs(parts, ", ")}"
+            }
+        },
+    }
+}
+
+fn bind_cmp(column: str, operator: str, value: str, column_type: str, mut binds: Vec<Option<str>>) -> str fails { AppError } {
+    binds.push(.Some(value.clone()))
+    "${column} ${operator} ${param_cast(binds.len(), column_type)?}"
+}
+
+pub fn build_where(params: Vec<(str, str)>, types: Vec<(str, str)>, mut binds: Vec<Option<str>>) -> str fails { AppError } {
+    let parts: Vec<str> = Vec.new()
+    for i in 0u64..params.len() {
+        let p = params[i]
+        let key: str = p.0.clone()
+        let raw: str = p.1.clone()
+        if is_reserved_param(key) { continue }
+        validate_ident(key)?
+        let (operator, value) = match split_once_owned(raw, ".") {
+            .Some(kv) => kv,
+            .None => fail AppError.BadRequest { msg: "filter ${key} must use operator.value syntax" },
+        }
+        let column: str = "_rb.${quote_ident(key)}"
+        let ct: str = require_column_type(types, key)?
+        if operator == "eq" {
+            parts.push(bind_cmp(column, "=", value, ct, mut binds)?)
+        } else if operator == "neq" {
+            parts.push(bind_cmp(column, "<>", value, ct, mut binds)?)
+        } else if operator == "gt" {
+            parts.push(bind_cmp(column, ">", value, ct, mut binds)?)
+        } else if operator == "gte" {
+            parts.push(bind_cmp(column, ">=", value, ct, mut binds)?)
+        } else if operator == "lt" {
+            parts.push(bind_cmp(column, "<", value, ct, mut binds)?)
+        } else if operator == "lte" {
+            parts.push(bind_cmp(column, "<=", value, ct, mut binds)?)
+        } else if operator == "like" {
+            parts.push(bind_cmp(column, "LIKE", value, ct, mut binds)?)
+        } else if operator == "ilike" {
+            parts.push(bind_cmp(column, "ILIKE", value, ct, mut binds)?)
+        } else if operator == "in" {
+            if !(value.starts_with("(") && value.ends_with(")")) {
+                fail AppError.BadRequest { msg: "filter ${key}=in requires a parenthesized list" }
+            }
+            let inner: str = value[1u64..(value.len() - 1u64)].clone()
+            if inner.trim().is_empty() {
+                fail AppError.BadRequest { msg: "filter ${key}=in requires at least one value" }
+            }
+            let placeholders: Vec<str> = Vec.new()
+            for item in inner.split(",") {
+                binds.push(.Some(item.trim().clone()))
+                placeholders.push(param_cast(binds.len(), ct)?)
+            }
+            parts.push("${column} IN (${join_strs(placeholders, ", ")})")
+        } else if operator == "is" {
+            let vlow: str = to_ascii_lower(value)
+            let keyword: str = if vlow == "null" {
+                "NULL"
+            } else if vlow == "true" {
+                "TRUE"
+            } else if vlow == "false" {
+                "FALSE"
+            } else {
+                fail AppError.BadRequest { msg: "invalid is value: ${vlow}" }
+            }
+            parts.push("${column} IS ${keyword}")
+        } else {
+            fail AppError.BadRequest { msg: "unsupported operator: ${operator}" }
+        }
+    }
+    join_strs(parts, " AND ")
+}
+
+fn parse_i64_clamped(raw: Option<str>, max: i64, min: i64) -> i64 fails { AppError } {
+    match raw {
+        .None => {
+            if min > 0i64 { min } else { 0i64 }
+        },
+        .Some(r) => {
+            let value: i64 = match parse_i64_opt(r) {
+                .Some(x) => x,
+                .None => fail AppError.BadRequest { msg: "invalid number: ${r}" },
+            }
+            if value < min {
+                min
+            } else if value > max {
+                max
+            } else {
+                value
+            }
+        },
+    }
+}
+
+pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    let (schema, table) = parse_table_ref(table_ref)?
+    let table_sql: str = table_ref_sql(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let select: str = qget(params, "select") ?? "*"
+    let select_list: str = build_select_list(select)?
+    let binds: Vec<Option<str>> = Vec.new()
+    let where_raw: str = build_where(params, types, mut binds)?
+    let where_sql: str = if where_raw.is_empty() { "" } else { " WHERE ${where_raw}" }
+    let order_sql: str = build_order(qget(params, "order"))?
+    let max_rows: i64 = if proj.settings.max_rows < 1i64 { 1i64 } else { proj.settings.max_rows }
+    let limit: i64 = parse_i64_clamped(qget(params, "limit"), max_rows, 1i64)?
+    let offset: i64 = parse_i64_clamped(qget(params, "offset"), 9223372036854775807i64, 0i64)?
+    let want_count: bool = match qget(params, "count") {
+        .Some(v) => v == "exact",
+        .None => false,
+    }
+    let inner: str = "SELECT ${select_list} FROM ${table_sql} AS _rb${where_sql}${order_sql} LIMIT ${limit} OFFSET ${offset}"
+    let sql_text: str = "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb) FROM (${inner}) _rb"
+    let pv: Vec<sql.Val> = binds_to_vals(binds)
+    let tx: u64 = db_begin()?
+    tx_set_context(tx, proj.project.slug, ctx)?
+    let rows_txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    let rows: std.json.Value = parse_json_str(rows_txt)?
+    let total_opt: Option<i64> = .None
+    if want_count {
+        let count_sql: str = "SELECT count(*) FROM ${table_sql} AS _rb${where_sql}"
+        let c: i64 = db_tx_scalar<i64>(tx, count_sql, pv.view_of())?
+        total_opt = .Some(c)
+    }
+    db_commit(tx)?
+    let row_count: u64 = jarr_len(rows)
+    let content_range: str = match total_opt {
+        .Some(total) => {
+            if row_count == 0u64 {
+                "*/${total}"
+            } else {
+                "${offset}-${offset + row_count.to_i64() - 1i64}/${total}"
+            }
+        },
+        .None => {
+            if row_count == 0u64 {
+                "*/0"
+            } else {
+                "${offset}-${offset + row_count.to_i64() - 1i64}/*"
+            }
+        },
+    }
+    let accepts_object: bool = match req.header("accept") {
+        .Some(v) => v.contains("vnd.pgrst.object"),
+        .None => false,
+    }
+    let payload: std.json.Value = if accepts_object {
+        let n: u64 = jarr_len(rows)
+        if n == 1u64 {
+            jarr_at(rows, 0u64) ?? jnull()
+        } else if n == 0u64 {
+            fail AppError.NotFound { msg: "no rows returned" }
+        } else {
+            fail AppError.NotAcceptable { msg: "multiple rows returned for a single-object request" }
+        }
+    } else {
+        rows
+    }
+    let resp: http.Response = http.Response.json(200u16, payload)
+    resp.with_header("content-range", content_range)
+}
+
+pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    if qhas(params, "on_conflict") || prefer_merge_duplicates(req) {
+        fail AppError.BadRequest { msg: "upsert is not supported in Phase 1; use POST to create and PATCH to update" }
+    }
+    let (schema, table) = parse_table_ref(table_ref)?
+    let table_sql: str = table_ref_sql(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let body: std.json.Value = json_body_value(req)?
+    let objects: Vec<std.json.Value> = Vec.new()
+    if body.is_object() {
+        objects.push(body)
+    } else if body.is_array() {
+        let n: u64 = jarr_len(body)
+        for i in 0u64..n {
+            let item: std.json.Value = jarr_at(body, i) ?? jnull()
+            if !item.is_object() {
+                fail AppError.BadRequest { msg: "body array must contain objects" }
+            }
+            objects.push(move item)
+        }
+    } else {
+        fail AppError.BadRequest { msg: "body must be an object" }
+    }
+    if objects.len() == 0u64 {
+        fail AppError.BadRequest { msg: "body must not be empty" }
+    }
+    let tx: u64 = db_begin()?
+    tx_set_context(tx, proj.project.slug, ctx)?
+    let inserted: Vec<std.json.Value> = Vec.new()
+    for oi in 0u64..objects.len() {
+        let obj = objects[oi]
+        let nkeys: u64 = jobj_len(obj)
+        if nkeys == 0u64 {
+            fail AppError.BadRequest { msg: "row must not be empty" }
+        }
+        let cols: Vec<str> = Vec.new()
+        let phs: Vec<str> = Vec.new()
+        let binds: Vec<Option<str>> = Vec.new()
+        for ki in 0u64..nkeys {
+            let column: str = jobj_key_at(obj, ki) ?? {
+                fail AppError.Internal { detail: "object key" }
+            }
+            let cell: std.json.Value = jobj_val_at(obj, ki) ?? jnull()
+            validate_ident(column)?
+            let ct: str = require_column_type(types, column)?
+            cols.push(quote_ident(column))
+            phs.push(param_cast(ki + 1u64, ct)?)
+            binds.push(jto_bind_str(cell))
+        }
+        let cols_s: str = join_strs(cols, ", ")
+        let phs_s: str = join_strs(phs, ", ")
+        let ins_sql: str = "WITH _ins AS (INSERT INTO ${table_sql} (${cols_s}) VALUES (${phs_s}) RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_ins)), '[]'::jsonb) FROM _ins"
+        let pv: Vec<sql.Val> = binds_to_vals(binds)
+        let txt: str = db_tx_scalar<str>(tx, ins_sql, pv.view_of())?
+        let arr: std.json.Value = parse_json_str(txt)?
+        let m: u64 = jarr_len(arr)
+        for j in 0u64..m {
+            let item: std.json.Value = jarr_at(arr, j) ?? jnull()
+            inserted.push(move item)
+        }
+    }
+    db_commit(tx)?
+    if prefer_minimal(req) {
+        return http.Response.empty(201u16)
+    }
+    http.Response.json(201u16, jarr(move inserted))
+}
+
+pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    let (schema, table) = parse_table_ref(table_ref)?
+    let table_sql: str = table_ref_sql(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let body: std.json.Value = json_body_value(req)?
+    if !body.is_object() {
+        fail AppError.BadRequest { msg: "body must be an object" }
+    }
+    let nkeys: u64 = jobj_len(body)
+    if nkeys == 0u64 {
+        fail AppError.BadRequest { msg: "body must not be empty" }
+    }
+    let binds: Vec<Option<str>> = Vec.new()
+    let set_parts: Vec<str> = Vec.new()
+    for ki in 0u64..nkeys {
+        let column: str = jobj_key_at(body, ki) ?? {
+            fail AppError.Internal { detail: "object key" }
+        }
+        let cell: std.json.Value = jobj_val_at(body, ki) ?? jnull()
+        validate_ident(column)?
+        let ct: str = require_column_type(types, column)?
+        binds.push(jto_bind_str(cell))
+        let cast_s: str = param_cast(binds.len(), ct)?
+        set_parts.push("${quote_ident(column)} = ${cast_s}")
+    }
+    let where_sql: str = build_where(params, types, mut binds)?
+    if where_sql.is_empty() {
+        fail AppError.BadRequest { msg: "PATCH requires at least one filter" }
+    }
+    let sets_s: str = join_strs(set_parts, ", ")
+    let sql_text: str = "WITH _upd AS (UPDATE ${table_sql} SET ${sets_s} WHERE ${where_sql} RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_upd)), '[]'::jsonb) FROM _upd"
+    let pv: Vec<sql.Val> = binds_to_vals(binds)
+    let tx: u64 = db_begin()?
+    tx_set_context(tx, proj.project.slug, ctx)?
+    let txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    db_commit(tx)?
+    let rows: std.json.Value = parse_json_str(txt)?
+    if prefer_minimal(req) {
+        return http.Response.empty(204u16)
+    }
+    http.Response.json(200u16, rows)
+}
+
+pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    let (schema, table) = parse_table_ref(table_ref)?
+    let table_sql: str = table_ref_sql(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let binds: Vec<Option<str>> = Vec.new()
+    let where_sql: str = build_where(params, types, mut binds)?
+    if where_sql.is_empty() {
+        fail AppError.BadRequest { msg: "DELETE requires at least one filter" }
+    }
+    let sql_text: str = "WITH _del AS (DELETE FROM ${table_sql} WHERE ${where_sql} RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_del)), '[]'::jsonb) FROM _del"
+    let pv: Vec<sql.Val> = binds_to_vals(binds)
+    let tx: u64 = db_begin()?
+    tx_set_context(tx, proj.project.slug, ctx)?
+    let txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    db_commit(tx)?
+    let rows: std.json.Value = parse_json_str(txt)?
+    if prefer_minimal(req) {
+        return http.Response.empty(204u16)
+    }
+    http.Response.json(200u16, rows)
+}
+
+pub fn h_rest_rpc(state: AppState, proj: ProjectCtx, req: http.Request, function: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    validate_ident(function)?
+    let body: std.json.Value = json_body_value(req)?
+    if !body.is_object() {
+        fail AppError.BadRequest { msg: "rpc body must be an object" }
+    }
+    let sigs: Vec<RpcSigRow> = db_query_as<RpcSigRow>("SELECT p.proargnames AS proargnames, ARRAY(SELECT format_type(t.oid_text::oid, NULL) FROM unnest(string_to_array(NULLIF(p.proargtypes::text, ''), ' ')) WITH ORDINALITY AS t(oid_text, ord) ORDER BY t.ord) AS argtypes FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = $1", [sql.text(function)])?
+    if sigs.len() == 0u64 {
+        fail AppError.NotFound { msg: "function ${function} not found" }
+    }
+    if sigs.len() > 1u64 {
+        fail AppError.BadRequest { msg: "function ${function} is overloaded; overloading is not supported in Phase 1" }
+    }
+    let s0 = sigs[0]
+    let arg_names: Vec<str> = match s0.proargnames {
+        .Some(txt) => parse_pg_text_array(txt),
+        .None => Vec.new<str>(),
+    }
+    let arg_types: Vec<str> = parse_pg_text_array(s0.argtypes)
+    if arg_names.len() != arg_types.len() {
+        fail AppError.BadRequest { msg: "function ${function} has unnamed arguments" }
+    }
+    let binds: Vec<Option<str>> = Vec.new()
+    let placeholders: Vec<str> = Vec.new()
+    for ai in 0u64..arg_names.len() {
+        let name: str = arg_names[ai].clone()
+        if name.is_empty() {
+            fail AppError.BadRequest { msg: "function ${function} has unnamed arguments" }
+        }
+        let value: std.json.Value = match jget_opt(body, name) {
+            .Some(v) => v,
+            .None => fail AppError.BadRequest { msg: "missing rpc argument: ${name}" },
+        }
+        binds.push(jto_bind_str(value))
+        placeholders.push(param_cast(binds.len(), arg_types[ai])?)
+    }
+    let phs_s: str = join_strs(placeholders, ", ")
+    let call_sql: str = "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb) FROM (SELECT * FROM public.${quote_ident(function)} AS _fn(${phs_s})) _rb"
+    let pv: Vec<sql.Val> = binds_to_vals(binds)
+    let tx: u64 = db_begin()?
+    tx_set_context(tx, proj.project.slug, ctx)?
+    let rows_txt: str = db_tx_scalar<str>(tx, call_sql, pv.view_of())?
+    db_commit(tx)?
+    let rows: std.json.Value = parse_json_str(rows_txt)?
+    http.Response.json(200u16, rows)
+}

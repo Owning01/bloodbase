@@ -1,0 +1,919 @@
+namespace bloodbase
+
+pub const RT_MAX_SUBSCRIPTIONS: u64 = 20u64
+pub const RT_HEARTBEAT_MS: u64 = 30000u64
+pub const RT_MAX_FRAME: u64 = 16384u64
+pub const RT_MAX_MESSAGE: u64 = 65536u64
+
+/// Authenticated websocket handoff produced by handle and consumed by on_upgrade.
+pub struct WsPending {
+    pub project_id: str,
+    pub slug: str,
+    pub role: str,
+    pub is_service: bool,
+    pub dsn: str,
+}
+
+/// Raw websocket connection queued from the reactor thread to the realtime hub task.
+pub struct WsStart {
+    pub raw_fd: i32,
+    pub buffered: Vec<u8>,
+    pub project_id: str,
+    pub slug: str,
+    pub role: str,
+    pub is_service: bool,
+    pub dsn: str,
+}
+
+struct WsConn {
+    raw_fd: i32,
+    project_id: str,
+    slug: str,
+    role: str,
+    is_service: bool,
+    dsn: str,
+    subscriptions: Vec<str>,
+    rx: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    frag_opcode: u8,
+    frag_buf: Vec<u8>,
+    last_hb_ms: u64,
+    want_write: bool,
+    closed: bool,
+}
+
+struct RtListener {
+    project_id: str,
+    slug: str,
+    conn: pg.Conn,
+}
+
+struct RtChange {
+    slug: str,
+    table: str,
+    text: str,
+}
+
+fn rt_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+fn rt_trim_end_slashes(s: str) -> str {
+    let bs: [u8] = s
+    let end: u64 = bs.len()
+    while end > 0u64 && bs[end - 1u64] == 47u8 {
+        end = end - 1u64
+    }
+    s[0u64..end].clone()
+}
+
+pub fn rt_origin_allowed(state: AppState, proj: ProjectCtx, req: http.Request) -> bool {
+    let origin: str = match req.header("origin") {
+        .Some(o) => o,
+        .None => return true,
+    }
+    let n: u64 = proj.settings.cors_origins.len()
+    for i in 0u64..n {
+        let item: str = proj.settings.cors_origins[i].clone()
+        if item == "*" {
+            return true
+        }
+    }
+    let trimmed: str = rt_trim_end_slashes(origin.clone())
+    let pub_trim: str = rt_trim_end_slashes(state.config.public_url.clone())
+    if trimmed == pub_trim {
+        return true
+    }
+    for i in 0u64..n {
+        let item: str = proj.settings.cors_origins[i].clone()
+        if rt_trim_end_slashes(item) == trimmed {
+            return true
+        }
+    }
+    false
+}
+
+fn rt_header_has_token(value: str, token: str) -> bool {
+    for part in value.split(",") {
+        let t: str = part.trim().clone()
+        if t.eq_ignore_ascii_case(token) {
+            return true
+        }
+    }
+    false
+}
+
+fn rt_ws_accept_key(key: str) -> str {
+    let guid: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let joined: str = "${key}${guid}"
+    let digest: [u8; 20] = std.crypto.sha1(joined)
+    std.enc.base64_str(digest, std.enc.Base64.Standard)
+}
+
+fn rt_valid_header_value(s: str) -> bool {
+    let bs: [u8] = s
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if b != 9u8 && (b < 32u8 || b == 127u8) {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates the websocket upgrade request, runs auth, and returns the 101 head plus pending
+/// realtime connection metadata for on_upgrade.
+pub fn rt_ws_handler(state: AppState, proj: ProjectCtx, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    if !proj.settings.realtime_enabled {
+        fail AppError.Forbidden { msg: "realtime is disabled for this project" }
+    }
+    if !rt_origin_allowed(state, proj, req) {
+        fail AppError.Forbidden { msg: "origin not allowed" }
+    }
+    let key: str = match req.header("sec-websocket-key") {
+        .Some(k) => k,
+        .None => "",
+    }
+    let accept: str = rt_ws_accept_key(key)
+    let params: Vec<(str, str)> = parse_query(req.query())
+    let token_ov: Option<str> = qget(params, "token")
+    let key_ov: Option<str> = qget(params, "apikey")
+    match token_ov {
+        .Some(t) => {
+            if !rt_valid_header_value(t.clone()) {
+                fail AppError.BadRequest { msg: "invalid token" }
+            }
+        },
+        .None => {},
+    }
+    match key_ov {
+        .Some(k) => {
+            if !rt_valid_header_value(k.clone()) {
+                fail AppError.BadRequest { msg: "invalid apikey" }
+            }
+        },
+        .None => {},
+    }
+    let ctx: AuthContext = authenticate_ws(state, proj, req, token_ov, key_ov)?
+    let role_str: str = DbRole.db_role(ctx.role, proj.project.slug.clone())
+    let is_service: bool = ctx.role is DbRole.Service
+    let head: http.ResponseHead = http.ResponseHead.new(101u16)
+    head.headers.set("Connection", "Upgrade") ?? ()
+    head.headers.set("Upgrade", "websocket") ?? ()
+    head.headers.set("Sec-WebSocket-Accept", accept) ?? ()
+    let pend: WsPending = WsPending {
+        project_id: proj.project.id.clone(),
+        slug: proj.project.slug.clone(),
+        role: role_str,
+        is_service: is_service,
+        dsn: proj.dsn.clone(),
+    }
+    (head, pend)
+}
+
+// ---------------------------------------------------------------------------
+// Hub task: owns websocket sockets, per-project LISTEN connections, fan-out.
+// ---------------------------------------------------------------------------
+
+fn rt_state_realtime_event(sh: std.sync.Shared<std.sync.Mutex<ServerState>>) {
+    std.sync.Shared.with_mutex<ServerState, ()>(sh, |mut st: ServerState| {
+        st.metrics.realtime_events += 1u64
+    })
+}
+
+fn rt_state_rate_sweep(sh: std.sync.Shared<std.sync.Mutex<ServerState>>) needs { std.sys.Clock } {
+    let now_ms: u64 = rt_now_ms()
+    std.sync.Shared.with_mutex<ServerState, ()>(sh, |mut st: ServerState| {
+        rate_sweep(mut st.rate, 50000u64, now_ms)
+    })
+}
+
+fn rt_close_fd(raw: i32) needs { std.sys.Net } {
+    let f: std.os.Fd = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f)
+}
+
+fn rt_interest(want_write: bool) -> std.sys.Interest {
+    let base: std.sys.Interest = std.sys.Interest.of(std.sys.InterestFlag.Readable)
+    if want_write {
+        std.sys.Interest.union(base, std.sys.Interest.of(std.sys.InterestFlag.Writable))
+    } else {
+        base
+    }
+}
+
+/// Appends whatever is immediately readable on raw into rx. Returns 1 when bytes arrived,
+/// 0 on would-block, -1 on EOF or a fatal socket error.
+fn rt_recv_some(raw: i32, mut rx: std.bytes.Bytes) -> i32 needs { std.sys.Net } {
+    let f: std.os.Fd = std.os.from_raw(raw)
+    let r: std.Result<u64, std.sys.IoError> = try { .Ok(std.sys.Net.recv_upto(f, mut rx, 8192u64)?) } catch { e => .Err(move e) }
+    let _raw: i32 = std.os.into_raw(move f)
+    match r {
+        .Ok(n) => {
+            if n == 0u64 {
+                -1i32
+            } else {
+                1i32
+            }
+        },
+        .Err(e) => {
+            if e.kind is std.sys.IoKind.WouldBlock {
+                0i32
+            } else {
+                -1i32
+            }
+        },
+    }
+}
+
+/// Writes as much of outbox as the socket accepts. Returns false when the socket failed.
+fn rt_flush(mut conn: WsConn) -> bool needs { std.sys.Net } {
+    let f: std.os.Fd = std.os.from_raw(conn.raw_fd)
+    let alive: bool = true
+    let go: bool = true
+    while go && conn.outbox.len() > 0u64 {
+        let sr: std.Result<u64, std.sys.IoError> = try { .Ok(std.sys.Net.send_from(f, conn.outbox, 0u64)?) } catch { e => .Err(move e) }
+        match sr {
+            .Ok(n) => {
+                if n == 0u64 {
+                    alive = false
+                    go = false
+                } else {
+                    conn.outbox.consume(n)
+                }
+            },
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock {
+                    go = false
+                } else {
+                    alive = false
+                    go = false
+                }
+            },
+        }
+    }
+    let _raw: i32 = std.os.into_raw(move f)
+    alive
+}
+
+fn rt_send_text(mut conn: WsConn, text: str) {
+    let bs: [u8] = text
+    http.ws_encode_frame_into(mut conn.outbox, true, http.WS_OPCODE_TEXT, bs, std.Option.None)
+}
+
+fn rt_send_error(mut conn: WsConn, msg: str) {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("type", jstr("error")))
+    pairs.push(("message", jstr(msg.clone())))
+    let v: std.json.Value = jobj(move pairs)
+    rt_send_text(mut conn, v.encode())
+}
+
+fn rt_send_simple(mut conn: WsConn, kind: str) {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("type", jstr(kind.clone())))
+    let v: std.json.Value = jobj(move pairs)
+    rt_send_text(mut conn, v.encode())
+}
+
+fn rt_send_table(mut conn: WsConn, kind: str, table: str) {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("type", jstr(kind.clone())))
+    pairs.push(("table", jstr(table.clone())))
+    let v: std.json.Value = jobj(move pairs)
+    rt_send_text(mut conn, v.encode())
+}
+
+fn rt_normalize_table(value: std.json.Value) -> std.Result<str, str> {
+    let raw: str = match jget_str(value, "table") {
+        .Some(s) => s,
+        .None => return .Err("missing table"),
+    }
+    let schema: str = "public"
+    let table: str = ""
+    match split_once_byte(raw.clone(), 46u8) {
+        .Some(kv) => {
+            schema = kv.0
+            table = kv.1
+        },
+        .None => {
+            table = raw.clone()
+        },
+    }
+    let sv: std.Result<(), AppError> = try { .Ok(validate_ident(schema.clone())?) } catch { e => .Err(move e) }
+    match sv {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e.public_message()),
+    }
+    let tv: std.Result<(), AppError> = try { .Ok(validate_ident(table.clone())?) } catch { e => .Err(move e) }
+    match tv {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e.public_message()),
+    }
+    .Ok("${schema}.${table}")
+}
+
+fn rt_pg_first_value(res: Vec<pg.QueryResult>) -> Option<str> {
+    let out: Option<str> = .None
+    for q in res {
+        for row in q.rows {
+            for cell in row {
+                match cell {
+                    .Some(bytes) => {
+                        let r: std.Result<str, std.Malformed> = try { .Ok(std.text.from_utf8(bytes)?) } catch { e => .Err(move e) }
+                        match r {
+                            .Ok(s) => {
+                                if out is .None {
+                                    out = .Some(s)
+                                }
+                            },
+                            .Err(_) => {},
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Opens a short-lived connection to the project database and evaluates a boolean SQL query.
+fn rt_query_bool(dsn: str, sql_text: str) -> std.Result<bool, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let cfg_r: std.Result<pg.Config, pg.Error> = try { .Ok(pg.Config.from_url(dsn)?) } catch { e => .Err(move e) }
+    let cfg: pg.Config = match cfg_r {
+        .Ok(c) => c,
+        .Err(_) => return .Err("database unavailable"),
+    }
+    let cr: std.Result<pg.Conn, pg.Error> = try { .Ok(pg.connect(cfg)?) } catch { e => .Err(move e) }
+    let conn: pg.Conn = match cr {
+        .Ok(c) => c,
+        .Err(_) => return .Err("database unavailable"),
+    }
+    let qr: std.Result<Vec<pg.QueryResult>, pg.Error> = try { .Ok(conn.simple_query(sql_text)?) } catch { e => .Err(move e) }
+    let out: std.Result<bool, str> = match qr {
+        .Ok(res) => {
+            match rt_pg_first_value(res) {
+                .Some(v) => {
+                    if v == "t" || v == "true" || v == "TRUE" {
+                        .Ok(true)
+                    } else {
+                        .Ok(false)
+                    }
+                },
+                .None => .Ok(false),
+            }
+        },
+        .Err(err) => {
+            let msg_db: str = match err {
+                pg.Error.Server(se) => "error returned from database: ${se.message}".clone(),
+                _ => "database error".clone(),
+            }
+            .Err(msg_db)
+        },
+    }
+    pg.Conn.close(move conn)
+    out
+}
+
+fn rt_contains_str(xs: Vec<str>, needle: str) -> bool {
+    let n: u64 = xs.len()
+    for i in 0u64..n {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn rt_vec_remove_str(mut xs: Vec<str>, needle: str) {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == needle {
+            let _rm: std.Result<str, std.NotFound> = try { .Ok(xs.remove(i)?) } catch { e => .Err(move e) }
+        } else {
+            i = i + 1u64
+        }
+    }
+}
+
+fn rt_handle_text(mut conn: WsConn, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let pr: std.Result<std.json.Value, AppError> = try { .Ok(parse_json_str(text)?) } catch { e => .Err(move e) }
+    let value: std.json.Value = match pr {
+        .Ok(v) => v,
+        .Err(_) => {
+            rt_send_error(mut conn, "invalid json")
+            return
+        },
+    }
+    let kind: str = match jget_str(value, "type") {
+        .Some(k) => k,
+        .None => {
+            rt_send_error(mut conn, "missing type")
+            return
+        },
+    }
+    if kind == "ping" {
+        rt_send_simple(mut conn, "pong")
+        return
+    }
+    if kind == "unsubscribe" {
+        let norm_r: std.Result<str, str> = rt_normalize_table(value)
+        let table: str = match norm_r {
+            .Ok(t) => t,
+            .Err(msg) => {
+                rt_send_error(mut conn, msg)
+                return
+            },
+        }
+        rt_vec_remove_str(mut conn.subscriptions, table.clone())
+        rt_send_table(mut conn, "unsubscribed", table)
+        return
+    }
+    if kind == "subscribe" {
+        let norm_r: std.Result<str, str> = rt_normalize_table(value)
+        let table: str = match norm_r {
+            .Ok(t) => t,
+            .Err(msg) => {
+                rt_send_error(mut conn, msg)
+                return
+            },
+        }
+        if conn.subscriptions.len() >= RT_MAX_SUBSCRIPTIONS {
+            rt_send_error(mut conn, "subscription limit reached (20)")
+            return
+        }
+        let role_lit: str = quote_literal(conn.role.clone())
+        let table_lit: str = quote_literal(table.clone())
+        let sql_priv: str = "SELECT has_table_privilege(${role_lit}, ${table_lit}, 'SELECT')"
+        let allowed_r: std.Result<bool, str> = rt_query_bool(conn.dsn.clone(), sql_priv)
+        match allowed_r {
+            .Ok(allowed) => {
+                if !allowed {
+                    rt_send_error(mut conn, "permission denied for table ${table}")
+                    return
+                }
+            },
+            .Err(msg) => {
+                rt_send_error(mut conn, msg)
+                return
+            },
+        }
+        if !conn.is_service {
+            let ref_r: std.Result<(str, str), AppError> = try { .Ok(parse_table_ref(table.clone())?) } catch { e => .Err(move e) }
+            let st: (str, str) = match ref_r {
+                .Ok(x) => x,
+                .Err(e) => {
+                    rt_send_error(mut conn, e.public_message())
+                    return
+                },
+            }
+            let sch_lit: str = quote_literal(st.0.clone())
+            let tbl_lit: str = quote_literal(st.1.clone())
+            let sql_rls: str = "SELECT COALESCE((SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ${sch_lit} AND c.relname = ${tbl_lit}), false)"
+            let rls_r: std.Result<bool, str> = rt_query_bool(conn.dsn.clone(), sql_rls)
+            match rls_r {
+                .Ok(rls_on) => {
+                    if rls_on {
+                        rt_send_error(mut conn, "realtime does not enforce row-level security on this table; use a service key")
+                        return
+                    }
+                },
+                .Err(msg) => {
+                    rt_send_error(mut conn, msg)
+                    return
+                },
+            }
+        }
+        if !rt_contains_str(conn.subscriptions, table.clone()) {
+            conn.subscriptions.push(table.clone())
+        }
+        rt_send_table(mut conn, "subscribed", table)
+        return
+    }
+    rt_send_error(mut conn, "unknown message type: ${kind}")
+}
+
+fn rt_process_message(mut conn: WsConn, payload: Vec<u8>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let tr: std.Result<str, std.Malformed> = try { .Ok(std.text.from_utf8(payload)?) } catch { e => .Err(move e) }
+    match tr {
+        .Ok(text) => rt_handle_text(mut conn, text),
+        .Err(_) => {
+            conn.closed = true
+        },
+    }
+}
+
+fn rt_append_frag(mut conn: WsConn, payload: Vec<u8>) {
+    conn.frag_buf.push_bytes(payload.view_of())
+}
+
+fn rt_process_rx(mut conn: WsConn) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let go: bool = true
+    while go && !conn.closed {
+        let decoded: http.WsDecoded = http.ws_decode_frame(conn.rx.view_of(), RT_MAX_FRAME)
+        match decoded {
+            http.WsDecoded.Incomplete => {
+                go = false
+            },
+            http.WsDecoded.Malformed => {
+                conn.closed = true
+                go = false
+            },
+            http.WsDecoded.TooLarge { len: _l, max: _m } => {
+                conn.closed = true
+                go = false
+            },
+            http.WsDecoded.Frame { frame, consumed } => {
+                conn.rx.consume(consumed)
+                if !frame.masked {
+                    conn.closed = true
+                } else {
+                    let op: u8 = frame.opcode
+                    if op == http.WS_OPCODE_CONTINUATION {
+                        if conn.frag_opcode == 0u8 {
+                            conn.closed = true
+                        } else {
+                            rt_append_frag(mut conn, frame.payload)
+                            if conn.frag_buf.len() > RT_MAX_MESSAGE {
+                                conn.closed = true
+                            } else if frame.fin {
+                                let fop: u8 = conn.frag_opcode
+                                conn.frag_opcode = 0u8
+                                let buf: Vec<u8> = std.mem.replace<Vec<u8>>(mut conn.frag_buf, Vec.new<u8>())
+                                if fop == http.WS_OPCODE_TEXT {
+                                    rt_process_message(mut conn, buf)
+                                }
+                            }
+                        }
+                    } else if op == http.WS_OPCODE_TEXT || op == http.WS_OPCODE_BINARY {
+                        if conn.frag_opcode != 0u8 {
+                            conn.closed = true
+                        } else if frame.fin {
+                            if op == http.WS_OPCODE_TEXT {
+                                rt_process_message(mut conn, frame.payload)
+                            }
+                        } else {
+                            conn.frag_opcode = op
+                            rt_append_frag(mut conn, frame.payload)
+                            if conn.frag_buf.len() > RT_MAX_MESSAGE {
+                                conn.closed = true
+                            }
+                        }
+                    } else if op == http.WS_OPCODE_CLOSE {
+                        conn.closed = true
+                    } else if op == http.WS_OPCODE_PING {
+                        let p_bs: [u8] = frame.payload.view_of()
+                        http.ws_encode_frame_into(mut conn.outbox, true, http.WS_OPCODE_PONG, p_bs, std.Option.None)
+                    } else if op == http.WS_OPCODE_PONG {
+                        // ignore
+                    } else {
+                        conn.closed = true
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn rt_open_listener(project_id: str, slug: str, dsn: str) -> Option<RtListener> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let cfg_r: std.Result<pg.Config, pg.Error> = try { .Ok(pg.Config.from_url(dsn)?) } catch { e => .Err(move e) }
+    let cfg: pg.Config = match cfg_r {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let cr: std.Result<pg.Conn, pg.Error> = try { .Ok(pg.connect(cfg)?) } catch { e => .Err(move e) }
+    let conn: pg.Conn = match cr {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let channel: str = "rustbase_${slug}"
+    let lr: std.Result<(), pg.Error> = try { .Ok(conn.listen(channel)?) } catch { e => .Err(move e) }
+    match lr {
+        .Ok(_) => .Some(RtListener { project_id: project_id.clone(), slug: slug.clone(), conn: conn }),
+        .Err(_) => {
+            pg.Conn.close(move conn)
+            .None
+        },
+    }
+}
+
+fn rt_collect_change(slug: str, notif: pg.Notification, mut changes: Vec<RtChange>) {
+    let pr: std.Result<std.json.Value, AppError> = try { .Ok(parse_json_str(notif.payload)?) } catch { e => .Err(move e) }
+    let payload: std.json.Value = match pr {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let table: str = jget_str(payload, "table") ?? ""
+    if table.is_empty() {
+        return
+    }
+    let schema: str = jget_str(payload, "schema") ?? "public"
+    let key: str = "${schema}.${table}"
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("type", jstr("change")))
+    pairs.push(("table", jstr(key.clone())))
+    pairs.push(("op", jget(payload, "op")))
+    pairs.push(("record", jget(payload, "record")))
+    pairs.push(("old_record", jget(payload, "old_record")))
+    pairs.push(("at", jget(payload, "at")))
+    let v: std.json.Value = jobj(move pairs)
+    changes.push(RtChange { slug: slug.clone(), table: key, text: v.encode() })
+}
+
+fn rt_drain_starts(queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>) -> Vec<WsStart> {
+    std.sync.Shared.with_mutex<Vec<WsStart>, Vec<WsStart>>(queue, |mut v: Vec<WsStart>| -> Vec<WsStart> {
+        let out: Vec<WsStart> = Vec.new<WsStart>()
+        loop {
+            let nx: Option<WsStart> = try { .Some(v.pop()?) } catch { _ => .None }
+            match nx {
+                .Some(x) => out.push(x),
+                .None => break,
+            }
+        }
+        out
+    })
+}
+
+fn rt_conns_has_project(conns: Vec<WsConn>, project_id: str) -> bool {
+    let n: u64 = conns.len()
+    for i in 0u64..n {
+        if conns[i].project_id == project_id {
+            return true
+        }
+    }
+    false
+}
+
+fn rt_close_listener(move slot: RtListener) needs { std.sys.Net, std.sys.Poll } {
+    let RtListener { project_id: _pid, slug: _slug, conn } = move slot
+    pg.Conn.close(move conn)
+}
+
+pub fn realtime_hub_loop(move metrics_sh: std.sync.Shared<std.sync.Mutex<ServerState>>, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let poll_r: std.Result<std.sys.Poller, std.sys.IoError> = try { .Ok(std.sys.Poll.open()?) } catch { e => .Err(move e) }
+    let poller: std.sys.Poller = match poll_r {
+        .Ok(p) => p,
+        .Err(_) => {
+            std.sync.Shared.release_mutex<Vec<WsStart>>(move queue)
+            std.sync.Shared.release_mutex<ServerState>(move metrics_sh)
+            return
+        },
+    }
+    let conns: Vec<WsConn> = Vec.new<WsConn>()
+    let listeners: Vec<RtListener> = Vec.new_linear<RtListener>()
+    let listener_ids: Vec<str> = Vec.new<str>()
+    let last_sweep_ms: u64 = rt_now_ms()
+    let running: bool = true
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(64u64)
+
+    while running && !std.tasks.scope_cancelled() {
+        let now_ms: u64 = rt_now_ms()
+
+        if now_ms >= last_sweep_ms && now_ms - last_sweep_ms >= 300000u64 {
+            last_sweep_ms = now_ms
+            rt_state_rate_sweep(metrics_sh)
+        }
+
+        // Accept queued websocket handoffs produced by the reactor thread.
+        let starts: Vec<WsStart> = rt_drain_starts(queue)
+        for st in move starts {
+            let WsStart { raw_fd: sfd, buffered, project_id: sid, slug: sslug, role: srole, is_service: sism, dsn: sdsn } = move st
+            if !rt_contains_str(listener_ids, sid.clone()) {
+                let lop: Option<RtListener> = rt_open_listener(sid.clone(), sslug.clone(), sdsn.clone())
+                match lop {
+                    .Some(slot) => {
+                        listener_ids.push(sid.clone())
+                        listeners.push_linear(move slot)
+                    },
+                    .None => {},
+                }
+            }
+            let tok: std.sys.Token = std.sys.Token { raw: sfd.to_u64() }
+            let intr: std.sys.Interest = rt_interest(false)
+            let reg_r: std.Result<(), std.sys.IoError> = try { .Ok(std.sys.Poll.register(mut poller, sfd, tok, intr)?) } catch { e => .Err(move e) }
+            match reg_r {
+                .Ok(_) => {
+                    let conn: WsConn = WsConn {
+                        raw_fd: sfd,
+                        project_id: sid.clone(),
+                        slug: sslug.clone(),
+                        role: srole.clone(),
+                        is_service: sism,
+                        dsn: sdsn.clone(),
+                        subscriptions: Vec.new<str>(),
+                        rx: std.bytes.Bytes.from_vec(move buffered),
+                        outbox: std.bytes.Bytes.new(),
+                        frag_opcode: 0u8,
+                        frag_buf: Vec.new<u8>(),
+                        last_hb_ms: now_ms,
+                        want_write: false,
+                        closed: false,
+                    }
+                    let cpair: Vec<(str, std.json.Value)> = Vec.new()
+                    cpair.push(("type", jstr("connected")))
+                    cpair.push(("project", jstr(sslug.clone())))
+                    let cv: std.json.Value = jobj(move cpair)
+                    rt_send_text(mut conn, cv.encode())
+                    if !rt_flush(mut conn) {
+                        conn.closed = true
+                    }
+                    if conn.closed {
+                        std.sys.Poll.deregister(mut poller, sfd) ?? ()
+                        rt_close_fd(sfd)
+                    } else {
+                        if conn.outbox.len() > 0u64 {
+                            let tok2: std.sys.Token = std.sys.Token { raw: sfd.to_u64() }
+                            let intr2: std.sys.Interest = rt_interest(true)
+                            std.sys.Poll.modify(mut poller, sfd, tok2, intr2) ?? ()
+                            conn.want_write = true
+                        }
+                        conns.push(conn)
+                    }
+                },
+                .Err(_) => {
+                    rt_close_fd(sfd)
+                },
+            }
+        }
+
+        // Drain PostgreSQL LISTEN notifications into changes.
+        let changes: Vec<RtChange> = Vec.new<RtChange>()
+        let work: Vec<RtListener> = Vec.new_linear<RtListener>()
+        while listeners.len_linear() > 0u64 {
+            let popt: Option<RtListener> = try { .Some(listeners.pop_linear()?) } catch { _ => .None }
+            match popt {
+                .Some(s) => work.push_linear(move s),
+                .None => {},
+            }
+        }
+        while work.len_linear() > 0u64 {
+            let popt2: Option<RtListener> = try { .Some(work.pop_linear()?) } catch { _ => .None }
+            match popt2 {
+                .Some(slot) => {
+                    let bud: u64 = 0u64
+                    let go2: bool = true
+                    while go2 && bud < 64u64 {
+                        bud = bud + 1u64
+                        let nr: std.Result<Option<pg.Notification>, pg.Error> = try { .Ok(slot.conn.poll_notification()?) } catch { e => .Err(move e) }
+                        match nr {
+                            .Ok(.Some(notif)) => {
+                                rt_collect_change(slot.slug.clone(), notif, mut changes)
+                            },
+                            .Ok(.None) => { go2 = false },
+                            .Err(_) => { go2 = false },
+                        }
+                    }
+                    listeners.push_linear(move slot)
+                },
+                .None => {},
+            }
+        }
+        Vec.drain_with<RtListener>(move work, |move x: RtListener| { rt_close_listener(move x) })
+
+        // Wait up to 20ms for socket readiness.
+        ready.clear()
+        let wr: std.Result<u64, std.sys.IoError> = try { .Ok(std.sys.Poll.wait(mut poller, mut ready, std.Option.Some(20000000u64))?) } catch { e => .Err(move e) }
+        match wr {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
+        let evmap: Map<u64, u8> = Map.new<u64, u8>()
+        let evn: u64 = ready.len()
+        for i in 0u64..evn {
+            let ev = ready[i]
+            let flags: u8 = 0u8
+            if ev.readable { flags = flags + 1u8 }
+            if ev.writable { flags = flags + 2u8 }
+            if ev.hangup || ev.error { flags = flags + 4u8 }
+            evmap.insert(ev.token.raw, flags)
+        }
+
+        // Process live connections.
+        let kept: Vec<WsConn> = Vec.new<WsConn>()
+        loop {
+            let copt: Option<WsConn> = try { .Some(conns.pop()?) } catch { _ => .None }
+            match copt {
+                .None => break,
+                .Some(conn) => {
+                    let tok_raw: u64 = conn.raw_fd.to_u64()
+                    let flags: u8 = evmap.get(tok_raw) ?? 0u8
+                    let rd: bool = (flags % 2u8) == 1u8
+                    let wr_ok: bool = ((flags / 2u8) % 2u8) == 1u8
+                    let hp: bool = flags >= 4u8
+                    if hp {
+                        conn.closed = true
+                    }
+                    if !conn.closed && rd {
+                        let rounds: u64 = 0u64
+                        let go3: bool = true
+                        while go3 && rounds < 16u64 {
+                            rounds = rounds + 1u64
+                            let rres: i32 = rt_recv_some(conn.raw_fd, mut conn.rx)
+                            if rres == 0i32 {
+                                go3 = false
+                            } else if rres < 0i32 {
+                                conn.closed = true
+                                go3 = false
+                            }
+                        }
+                    }
+                    if !conn.closed {
+                        rt_process_rx(mut conn)
+                    }
+                    if !conn.closed {
+                        let ci: u64 = 0u64
+                        while ci < changes.len() {
+                            let cslug: str = changes[ci].slug.clone()
+                            let ctab: str = changes[ci].table.clone()
+                            if cslug == conn.slug && rt_contains_str(conn.subscriptions, ctab.clone()) {
+                                rt_state_realtime_event(metrics_sh)
+                                let ctext: str = changes[ci].text.clone()
+                                rt_send_text(mut conn, ctext)
+                            }
+                            ci = ci + 1u64
+                        }
+                    }
+                    if !conn.closed {
+                        if now_ms >= conn.last_hb_ms && now_ms - conn.last_hb_ms >= RT_HEARTBEAT_MS {
+                            conn.last_hb_ms = now_ms
+                            let hpairs: Vec<(str, std.json.Value)> = Vec.new()
+                            hpairs.push(("type", jstr("heartbeat")))
+                            hpairs.push(("at", jstr(now_rfc3339())))
+                            let hv: std.json.Value = jobj(move hpairs)
+                            rt_send_text(mut conn, hv.encode())
+                        }
+                    }
+                    if !conn.closed && (rd || wr_ok || conn.outbox.len() > 0u64) {
+                        if !rt_flush(mut conn) {
+                            conn.closed = true
+                        }
+                    }
+                    if conn.closed {
+                        std.sys.Poll.deregister(mut poller, conn.raw_fd) ?? ()
+                        rt_close_fd(conn.raw_fd)
+                    } else {
+                        let want: bool = conn.outbox.len() > 0u64
+                        if want != conn.want_write {
+                            conn.want_write = want
+                            let tok2: std.sys.Token = std.sys.Token { raw: conn.raw_fd.to_u64() }
+                            let intr2: std.sys.Interest = rt_interest(want)
+                            std.sys.Poll.modify(mut poller, conn.raw_fd, tok2, intr2) ?? ()
+                        }
+                        kept.push(conn)
+                    }
+                },
+            }
+        }
+        while kept.len() > 0u64 {
+            let copt2: Option<WsConn> = try { .Some(kept.pop()?) } catch { _ => .None }
+            match copt2 {
+                .Some(c) => conns.push(c),
+                .None => {},
+            }
+        }
+
+        // Drop listeners whose project has no remaining websocket connections.
+        if listener_ids.len() > 0u64 {
+            let keep_l: Vec<RtListener> = Vec.new_linear<RtListener>()
+            while listeners.len_linear() > 0u64 {
+                let popl: Option<RtListener> = try { .Some(listeners.pop_linear()?) } catch { _ => .None }
+                match popl {
+                    .Some(slot) => {
+                        let pid: str = slot.project_id.clone()
+                        if rt_conns_has_project(conns, pid.clone()) {
+                            keep_l.push_linear(move slot)
+                        } else {
+                            rt_vec_remove_str(mut listener_ids, pid)
+                            rt_close_listener(move slot)
+                        }
+                    },
+                    .None => {},
+                }
+            }
+            while keep_l.len_linear() > 0u64 {
+                let popk: Option<RtListener> = try { .Some(keep_l.pop_linear()?) } catch { _ => .None }
+                match popk {
+                    .Some(s) => listeners.push_linear(move s),
+                    .None => {},
+                }
+            }
+            Vec.drain_with<RtListener>(move keep_l, |move x: RtListener| { rt_close_listener(move x) })
+        }
+    }
+
+    // Cleanup on shutdown.
+    while conns.len() > 0u64 {
+        let copt: Option<WsConn> = try { .Some(conns.pop()?) } catch { _ => .None }
+        match copt {
+            .Some(c) => { rt_close_fd(c.raw_fd) },
+            .None => {},
+        }
+    }
+    for slot in move listeners {
+        rt_close_listener(move slot)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sync.Shared.release_mutex<Vec<WsStart>>(move queue)
+    std.sync.Shared.release_mutex<ServerState>(move metrics_sh)
+}

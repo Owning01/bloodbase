@@ -1,0 +1,117 @@
+[PASS] cleanup todos sql
+[PASS] bulk insert 4
+[PASS] bulk insert payload
+[PASS] seed types
+[PASS] select cols order
+[PASS] select cols keys
+[PASS] filter eq bool
+[PASS] eq bool rows
+[PASS] filter neq bool
+[PASS] neq bool rows
+[PASS] filter gte int
+[PASS] gte int rows
+[PASS] filter lt int
+[PASS] lt int rows
+[PASS] filter lte int
+[PASS] lte int rows
+[PASS] filter gt int
+[PASS] gt int rows
+[PASS] filter like
+[PASS] like rows
+[PASS] filter ilike
+[PASS] ilike rows
+[PASS] filter in
+[PASS] in rows
+[PASS] filter in ids
+[PASS] in ids rows
+[PASS] filter is null
+[PASS] is null rows
+[PASS] filter is true
+[PASS] is true rows
+[PASS] filter combo
+[PASS] combo rows
+[PASS] limit offset count
+[PASS] content-range 1-2/4
+[PASS] limit no count
+[PASS] content-range 0-1/*
+[PASS] empty count
+[PASS] content-range */4
+[PASS] limit zero clamp
+[PASS] limit 0 clamps to 1
+[PASS] bad limit
+[PASS] bad offset
+[PASS] bad order dir
+[PASS] bad order col
+[PASS] filter without operator
+[PASS] unsupported operator
+[PASS] unknown filter column
+[PASS] in without parens
+[PASS] in empty
+[PASS] bad is value
+[PASS] select alias rejected
+[PASS] select unknown col
+[PASS] missing table
+[PASS] accept object single
+[PASS] accept object payload
+[PASS] accept object multiple
+[PASS] accept object none
+[PASS] insert empty array
+[PASS] insert scalar
+[PASS] insert empty object
+[PASS] insert non-object array
+[PASS] insert unknown column
+[PASS] insert null not null
+[PASS] insert bad ident col
+[PASS] insert duplicate pk
+[PASS] on_conflict unsupported
+[PASS] merge-duplicates unsupported
+[PASS] insert minimal
+[PASS] minimal insert empty body
+[PASS] insert bulk 2
+[PASS] bulk order/payload
+[PASS] patch without filter
+[PASS] patch empty body
+[PASS] patch array body
+[PASS] patch unknown col
+[PASS] patch bad ident col
+[PASS] patch valid filter hits _rb alias quirk
+[PASS] patch quirk message
+[PASS] patch quirk left row unchanged
+[PASS] delete without filter
+[PASS] delete valid filter hits _rb alias quirk
+[PASS] delete quirk message
+[PASS] cleanup todos sql 2
+[PASS] insert 55 rows
+[PASS] default limit quirk returns 1
+[PASS] default limit is 1 (ref quirk)
+[PASS] max_rows clamps limit
+[PASS] max_rows clamps to 50
+[PASS] max_rows count total
+[PASS] count total 55
+[PASS] cleanup todos sql 3
+[PASS] rest no apikey 401
+[PASS] rest empty apikey 401
+[PASS] rest anon key permission denied 403
+[PASS] anon detail code
+[PASS] rest invalid key 401
+[PASS] drop fn if exists
+[PASS] drop unnamed if exists
+[PASS] drop overload if exists
+[PASS] rpc add_nums
+[PASS] rpc add_nums quirk 42601
+[PASS] rpc missing arg
+[PASS] rpc non-object body
+[PASS] rpc missing function
+[PASS] rpc bad ident
+[PASS] create overloaded fn
+[PASS] rpc overloaded rejected
+[PASS] rpc add_nums
+[PASS] rpc overloaded msg
+[PASS] drop overloaded fn
+[PASS] create unnamed fn
+[PASS] rpc unnamed args rejected
+[PASS] drop unnamed fn
+[PASS] create write fn
+[PASS] rpc insert_todo
+[PASS] rpc write fn quirk 42601
+PART2 fails= 0

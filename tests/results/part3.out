@@ -1,0 +1,148 @@
+[PASS] create bucket user api
+[PASS] bucket payload
+[PASS] create bucket duplicate
+[PASS] create bucket invalid name
+[PASS] list buckets
+[PASS] list buckets contains
+[PASS] get bucket
+[PASS] get bucket payload
+[PASS] get bucket missing
+[PASS] upload text
+[PASS] upload payload
+[PASS] download private service
+[PASS] download body headers
+[PASS] download inline disposition
+[PASS] download corp cross-origin
+[PASS] download private no creds
+[PASS] download missing object
+[PASS] upload html no ctype
+[PASS] upload no ctype guess html
+[PASS] download html guess
+[PASS] download attachment disposition
+[PASS] upload html ctype
+[PASS] upload strips charset
+[PASS] download html
+[PASS] download html attachment
+[PASS] upload traversal rejected
+[PASS] upload no creds
+[PASS] upload anon rejected
+[PASS] sign object
+[PASS] sign payload
+[PASS] signed url download
+[PASS] signed url wrong path 401
+[PASS] signed url tampered token 401
+[PASS] sign clamp low
+[PASS] sign clamp min 60
+[PASS] sign clamp high
+[PASS] sign clamp max 604800
+[PASS] sign missing object
+[PASS] list objects prefix
+[PASS] list objects payload
+[PASS] list objects limit
+[PASS] list limit 1
+[PASS] list objects no creds
+[PASS] delete object
+[PASS] delete object no body
+[PASS] delete object again
+[PASS] deleted object gone
+[PASS] signup u2
+[PASS] signin adminmade
+[PASS] user jwt rest read
+[PASS] user upload mine
+[PASS] user upload payload
+[PASS] other user overwrite 403
+[PASS] owner download mine
+[PASS] owner download body
+[PASS] other user download hidden 404
+[PASS] service download mine
+[PASS] service download body
+[PASS] owner list objects
+[PASS] owner list only own
+[PASS] other user list objects
+[PASS] other list hidden
+[PASS] owner delete mine
+[PASS] service upload mine again
+[PASS] owner changed hidden after service overwrite
+[PASS] service delete mine
+[PASS] delete bucket non-empty
+[PASS] list all privbucket
+[PASS] cleanup object docs/hello.txt
+[PASS] cleanup object docs/x.html
+[PASS] delete bucket empty
+[PASS] deleted bucket gone
+[PASS] admin create bucket 2
+[PASS] admin create bucket duplicate
+[PASS] admin create bucket invalid
+[PASS] upload public object
+[PASS] public download no auth attachment
+[PASS] settings limits
+[PASS] limit upload 600
+[PASS] limit upload 600 payload
+[PASS] limit max objects 507
+[PASS] settings quota limits
+[PASS] limit quota exceeded 507
+[PASS] quota error code
+[PASS] limit upload 300
+[PASS] limit max bytes 413
+[PASS] limit delete l2
+[PASS] limit upload l3 ok
+[PASS] settings limits restore
+[PASS] admin list users
+[PASS] admin list users shape
+[PASS] admin create user invalid email
+[PASS] admin create user weak password
+[PASS] admin create user bad data
+[PASS] create key invalid role
+[PASS] list keys
+[PASS] list keys shape
+[PASS] create key delme
+[PASS] delete key by key_id
+[PASS] delete key again 404
+[PASS] delete missing key 404
+[PASS] list tables shape
+[PASS] tables columns count
+[PASS] describe shape
+[PASS] describe keys
+[PASS] describe id column
+[PASS] run_sql truncation
+[PASS] run_sql truncated payload
+[PASS] run_sql trailing semicolon
+[PASS] run_sql trailing semicolon payload
+[PASS] audit list
+[PASS] audit filtered
+[PASS] audit keys
+[PASS] audit action project.create
+[PASS] audit action project.settings
+[PASS] audit action migration.apply
+[PASS] audit action api_key.create
+[PASS] audit action api_key.delete
+[PASS] audit action user.create
+[PASS] audit action storage.create_bucket
+[PASS] audit action sql.read
+[PASS] audit action sql.write
+[PASS] audit action realtime.enable
+[PASS] audit action signup
+[PASS] audit action signup
+[PASS] audit admin ip unknown
+[PASS] audit auth ip none
+[PASS] audit key create ip unknown
+[PASS] audit sql ip unknown
+[PASS] audit storage bucket ip split
+[PASS] audit bad limit falls back
+[PASS] audit bad limit list
+[PASS] audit limit 0 clamps
+[PASS] audit limit clamps to 1
+[PASS] audit offset
+[PASS] audit offset len 2
+[PASS] mcp config shape
+[PASS] mcp config payload
+[PASS] create temp project
+[PASS] get temp project
+[PASS] delete temp project
+[PASS] deleted project gone
+[PASS] delete project again 404
+[PASS] list projects after delete
+[PASS] deleted project not listed
+[PASS] audit temp project
+[PASS] audit project delete recorded
+PART3 fails= 0

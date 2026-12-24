@@ -1,0 +1,1038 @@
+namespace bloodbase
+
+struct ReqInfo {
+    method: str,
+    path: str,
+    origin: Option<str>,
+    cors_allowed: bool,
+    preflight: bool,
+    observe: bool,
+    req_id: str,
+    start_ms: u64,
+}
+
+fn app_now_ms() -> u64 needs { std.sys.Host } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+fn app_uuid_or_fallback() -> str needs { std.sys.Host } {
+    let r: std.Result<str, AppError> = try { .Ok(random_uuid_v4()?) } catch { e => .Err(move e) }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => "00000000-0000-4000-8000-000000000000",
+    }
+}
+
+fn app_log_error(e: AppError) needs { std.sys.Stdio } {
+    match e {
+        AppError.Internal { detail } => std.sys.Stdio.eprintln("internal error: ${detail}"),
+        AppError.BadRequest { msg: _ } => {},
+        AppError.Unauthorized { msg: _ } => {},
+        AppError.Forbidden { msg: _ } => {},
+        AppError.NotFound { msg: _ } => {},
+        AppError.Conflict { msg: _ } => {},
+        AppError.NotAcceptable { msg: _ } => {},
+        AppError.PayloadTooLarge => {},
+        AppError.QuotaExceeded => {},
+        AppError.RateLimited => {},
+        AppError.Upstream { msg: _ } => {},
+        AppError.PlainText { status: _, msg: _ } => {},
+    }
+}
+
+fn app_not_found() -> http.Response {
+    http.Response.json(404u16, http_error_json("not_found", "route not found"))
+}
+
+fn app_healthz() -> http.Response {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("status", jstr("ok")))
+    http.Response.json(200u16, jobj(move pairs))
+}
+
+fn app_readyz(state: AppState) -> http.Response needs { std.sys.Host } {
+    let mr: std.Result<(), AppError> = try { .Ok(meta_health(state.meta_path)?) } catch { e => .Err(move e) }
+    let meta_ok: bool = match mr {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    if meta_ok {
+        pairs.push(("status", jstr("ready")))
+        pairs.push(("meta", jbool(true)))
+        http.Response.json(200u16, jobj(move pairs))
+    } else {
+        pairs.push(("status", jstr("not_ready")))
+        pairs.push(("meta", jbool(false)))
+        http.Response.json(503u16, jobj(move pairs))
+    }
+}
+
+fn app_metrics(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let total: i64 = try { meta_count_projects(state.meta_path)? } catch { _ => 0i64 }
+    let active: i64 = try { meta_count_active_projects(state.meta_path)? } catch { _ => 0i64 }
+    let body: str = state_metrics_render(state, total, active)
+    http.Response.text(200u16, move body).with_content_type("text/plain; version=0.0.4")
+}
+
+struct AppRouteRow { pub pattern: str, pub methods: str, pub rid: u32 }
+
+struct AppRawHit { pub rid: u32, pub allow: str, pub pattern: str }
+
+fn app_route_rows() -> Vec<AppRouteRow> {
+    let v: Vec<AppRouteRow> = Vec.new<AppRouteRow>()
+    v.push(AppRouteRow { pattern: "/", methods: "GET", rid: 1u32 })
+    v.push(AppRouteRow { pattern: "/app.js", methods: "GET", rid: 2u32 })
+    v.push(AppRouteRow { pattern: "/styles.css", methods: "GET", rid: 3u32 })
+    v.push(AppRouteRow { pattern: "/healthz", methods: "GET", rid: 4u32 })
+    v.push(AppRouteRow { pattern: "/readyz", methods: "GET", rid: 5u32 })
+    v.push(AppRouteRow { pattern: "/metrics", methods: "GET", rid: 6u32 })
+    v.push(AppRouteRow { pattern: "/mcp", methods: "POST,GET", rid: 7u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/health", methods: "GET", rid: 10u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects", methods: "GET,POST", rid: 11u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}", methods: "GET,PATCH,DELETE", rid: 13u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/tables", methods: "GET", rid: 16u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/tables/{schema}/{table}", methods: "GET", rid: 17u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/sql", methods: "POST", rid: 18u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/migrations", methods: "GET,POST", rid: 19u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/keys", methods: "GET,POST", rid: 21u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/keys/{key_id}", methods: "DELETE", rid: 23u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/users", methods: "GET,POST", rid: 24u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/buckets", methods: "GET,POST", rid: 26u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/projects/{id}/realtime/{table}", methods: "POST", rid: 28u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/audit", methods: "GET", rid: 29u32 })
+    v.push(AppRouteRow { pattern: "/admin/v1/mcp-config", methods: "GET", rid: 30u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/signup", methods: "POST", rid: 40u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/signin", methods: "POST", rid: 41u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/refresh", methods: "POST", rid: 42u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/signout", methods: "POST", rid: 43u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/user", methods: "GET,PATCH", rid: 44u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/auth/v1/health", methods: "GET", rid: 46u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/rest/v1/{table}", methods: "GET,POST,PATCH,DELETE", rid: 50u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/rest/v1/rpc/{function}", methods: "POST", rid: 54u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/storage/v1/bucket", methods: "GET,POST", rid: 60u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/storage/v1/bucket/{bucket}", methods: "GET,DELETE", rid: 62u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/storage/v1/object/list/{bucket}", methods: "GET", rid: 64u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/storage/v1/object/sign/{bucket}/*path", methods: "POST", rid: 65u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/storage/v1/object/{bucket}/*path", methods: "GET,POST,DELETE", rid: 66u32 })
+    v.push(AppRouteRow { pattern: "/p/{project}/realtime/v1/websocket", methods: "GET", rid: 70u32 })
+    v
+}
+
+fn app_allow_str(methods: str) -> str {
+    let parts: Vec<str> = Vec.new<str>()
+    for m in methods.split(",") {
+        let mm: str = m.trim().clone()
+        if mm.is_empty() {
+            continue
+        }
+        if mm == "GET" {
+            parts.push("GET")
+            parts.push("HEAD")
+        } else if mm == "POST" && methods.starts_with("POST,GET") {
+            parts.push("POST")
+        } else {
+            parts.push(mm)
+        }
+    }
+    if methods.starts_with("POST,GET") {
+        let ordered: Vec<str> = Vec.new<str>()
+        ordered.push("POST")
+        ordered.push("GET")
+        ordered.push("HEAD")
+        return join_strs(ordered, ",")
+    }
+    join_strs(parts, ",")
+}
+
+fn app_path_matches(pattern: str, path: str) -> bool {
+    let ps: Vec<str> = pattern.split("/")
+    let xs: Vec<str> = path.split("/")
+    let i: u64 = 0
+    while i < ps.len() {
+        let p: str = ps[i].clone()
+        if p.starts_with("*") {
+            if i >= xs.len() {
+                return false
+            }
+            let total: u64 = 0
+            for j in i..xs.len() {
+                total += xs[j].len()
+            }
+            return total > 0u64
+        }
+        if i >= xs.len() {
+            return false
+        }
+        let x: str = xs[i].clone()
+        if p.starts_with("{") {
+            if x.is_empty() {
+                return false
+            }
+        } else {
+            if x != p {
+                return false
+            }
+        }
+        i = i + 1u64
+    }
+    xs.len() == ps.len()
+}
+
+fn app_raw_route(method: str, path: str) -> AppRawHit {
+    let rows: Vec<AppRouteRow> = app_route_rows()
+    for row in rows {
+        if app_path_matches(row.pattern.clone(), path.clone()) {
+            let allow: str = app_allow_str(row.methods.clone())
+            let m: str = if method == "HEAD" { "GET" } else { method.clone() }
+            let rid: u32 = http.NO_ROUTE
+            for mm in row.methods.split(",") {
+                if mm == m {
+                    rid = row.rid
+                }
+            }
+            return AppRawHit { rid: rid, allow: allow, pattern: row.pattern.clone() }
+        }
+    }
+    AppRawHit { rid: http.NO_ROUTE, allow: "", pattern: "" }
+}
+
+fn app_has_dot_segment(path: str) -> bool {
+    for seg in path.split("/") {
+        let d: str = pct_decode(seg.clone())
+        if d == "." || d == ".." {
+            return true
+        }
+        for part in d.split("\\") {
+            if part == "." || part == ".." {
+                return true
+            }
+        }
+        for part in d.split("/") {
+            if part == "." || part == ".." {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn app_pattern_param(pattern: str, path: str, idx: u64) -> Option<str> {
+    let ps: Vec<str> = pattern.split("/")
+    let xs: Vec<str> = path.split("/")
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < ps.len() {
+        let p: str = ps[i].clone()
+        if p.starts_with("*") {
+            if n == idx {
+                let out: str = ""
+                let j: u64 = i
+                while j < xs.len() {
+                    if j > i {
+                        out.push("/")
+                    }
+                    out.push(xs[j].clone())
+                    j = j + 1u64
+                }
+                return .Some(out)
+            }
+            return .None
+        }
+        if p.starts_with("{") {
+            if n == idx {
+                if i >= xs.len() {
+                    return .None
+                }
+                return .Some(xs[i].clone())
+            }
+            n = n + 1u64
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn app_param(req: http.Request, idx: u64) -> str fails { AppError } {
+    let raw: str = match req.param(idx) {
+        .Some(v) => v,
+        .None => match app_pattern_param(req.pattern.clone(), std.text.from_utf8_lossy(req.path()).clone(), idx) {
+            .Some(v) => v,
+            .None => fail AppError.BadRequest { msg: "missing path parameter" },
+        },
+    }
+    let out: str = ""
+    let rr: std.Result<(), std.Malformed> = try { .Ok(std.url.decode_segment(raw, mut out)?) } catch { e => .Err(move e) }
+    match rr {
+        .Ok(_) => out,
+        .Err(_) => fail AppError.BadRequest { msg: "invalid path parameter" },
+    }
+}
+
+fn app_allowed_origins(state: AppState, path: str) -> Vec<str> needs { std.sys.Host } {
+    if !path.starts_with("/p/") {
+        return state.config.cors_origins.clone()
+    }
+    let rest: str = path[3u64..path.len()].clone()
+    let slug: str = match split_once_byte(rest.clone(), 47u8) {
+        .Some(kv) => kv.0,
+        .None => rest,
+    }
+    if slug.is_empty() {
+        return Vec.new<str>()
+    }
+    let pr: std.Result<Option<Project>, AppError> = try { .Ok(meta_get_project_by_slug(state.meta_path, slug)?) } catch { e => .Err(move e) }
+    match pr {
+        .Ok(.Some(p)) => {
+            if p.status != "active" {
+                return Vec.new<str>()
+            }
+            let settings: ProjectSettings = parse_settings(p.settings_json)
+            settings.cors_origins
+        },
+        _ => Vec.new<str>(),
+    }
+}
+
+fn app_origin_allowed(allowed: Vec<str>, origin: str) -> bool {
+    let n: u64 = allowed.len()
+    for i in 0u64..n {
+        let item: str = allowed[i].clone()
+        if item == "*" || item.eq_ignore_ascii_case(origin) {
+            return true
+        }
+    }
+    false
+}
+
+fn app_valid_acrh(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let bs: [u8] = s
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 32u8 || b == 44u8 || b == 45u8 || b == 95u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn app_rate_group(path: str) -> (str, u64) {
+    if path.starts_with("/admin/") {
+        return ("admin".clone(), 300u64)
+    }
+    if path == "/mcp" {
+        return ("mcp".clone(), 120u64)
+    }
+    if path.contains("/auth/") {
+        return ("auth".clone(), 20u64)
+    }
+    if path.contains("/storage/") {
+        return ("storage".clone(), 60u64)
+    }
+    if path.contains("/realtime/") {
+        return ("realtime".clone(), 20u64)
+    }
+    if path.contains("/rest/") {
+        return ("rest".clone(), 600u64)
+    }
+    ("default".clone(), 600u64)
+}
+
+fn app_info_put(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64, info: ReqInfo) {
+    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+        m.insert(key, info.clone())
+    })
+}
+
+fn app_info_begin(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64, now_ms: u64) {
+    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+        match m.get_cloned(key) {
+            .Some(info) => {
+                info.observe = true
+                info.start_ms = now_ms
+                m.insert(key, move info)
+            },
+            .None => {},
+        }
+    })
+}
+
+fn app_info_get(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64) -> Option<ReqInfo> {
+    std.sync.Mutex.with<Map<u64, ReqInfo>, Option<ReqInfo>>(infos, |mut m: Map<u64, ReqInfo>| -> Option<ReqInfo> {
+        m.get_cloned(key)
+    })
+}
+
+fn app_info_remove(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64) {
+    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+        let _ = m.remove(key)
+    })
+}
+
+fn app_pending_put(pending: std.sync.Mutex<Map<u64, WsPending>>, key: u64, pend: WsPending) {
+    std.sync.Mutex.with<Map<u64, WsPending>, ()>(pending, |mut m: Map<u64, WsPending>| {
+        m.insert(key, pend.clone())
+    })
+}
+
+fn app_pending_take(pending: std.sync.Mutex<Map<u64, WsPending>>, key: u64) -> Option<WsPending> {
+    std.sync.Mutex.with<Map<u64, WsPending>, Option<WsPending>>(pending, |mut m: Map<u64, WsPending>| -> Option<WsPending> {
+        m.remove(key)
+    })
+}
+
+fn app_queue_push(queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, start: WsStart) {
+    std.sync.Shared.with_mutex<Vec<WsStart>, ()>(queue, |mut v: Vec<WsStart>| {
+        v.push(start.clone())
+    })
+}
+
+fn app_exchange_close(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, move pending: std.sync.Mutex<Map<u64, WsPending>>, move infos: std.sync.Mutex<Map<u64, ReqInfo>>) {
+    let _p = std.sync.Mutex.into_inner<Map<u64, WsPending>>(move pending)
+    let _i = std.sync.Mutex.into_inner<Map<u64, ReqInfo>>(move infos)
+    state_close(move state)
+    std.sync.Shared.release_mutex<Vec<WsStart>>(move queue)
+}
+
+pub fn app_register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/", 1u32)?
+    b.add(http.Method.Get, "/app.js", 2u32)?
+    b.add(http.Method.Get, "/styles.css", 3u32)?
+    b.add(http.Method.Get, "/healthz", 4u32)?
+    b.add(http.Method.Get, "/readyz", 5u32)?
+    b.add(http.Method.Get, "/metrics", 6u32)?
+    b.add(http.Method.Get, "/mcp", 7u32)?
+    b.add(http.Method.Post, "/mcp", 8u32)?
+
+    b.add(http.Method.Get, "/admin/v1/health", 10u32)?
+    b.add(http.Method.Get, "/admin/v1/projects", 11u32)?
+    b.add(http.Method.Post, "/admin/v1/projects", 12u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}", 13u32)?
+    b.add(http.Method.Patch, "/admin/v1/projects/{id}", 14u32)?
+    b.add(http.Method.Delete, "/admin/v1/projects/{id}", 15u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/tables", 16u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/tables/{schema}/{table}", 17u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/sql", 18u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/migrations", 19u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/migrations", 20u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/keys", 21u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/keys", 22u32)?
+    b.add(http.Method.Delete, "/admin/v1/projects/{id}/keys/{key_id}", 23u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/users", 24u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/users", 25u32)?
+    b.add(http.Method.Get, "/admin/v1/projects/{id}/buckets", 26u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/buckets", 27u32)?
+    b.add(http.Method.Post, "/admin/v1/projects/{id}/realtime/{table}", 28u32)?
+    b.add(http.Method.Get, "/admin/v1/audit", 29u32)?
+    b.add(http.Method.Get, "/admin/v1/mcp-config", 30u32)?
+
+    b.add(http.Method.Post, "/p/{project}/auth/v1/signup", 40u32)?
+    b.add(http.Method.Post, "/p/{project}/auth/v1/signin", 41u32)?
+    b.add(http.Method.Post, "/p/{project}/auth/v1/refresh", 42u32)?
+    b.add(http.Method.Post, "/p/{project}/auth/v1/signout", 43u32)?
+    b.add(http.Method.Get, "/p/{project}/auth/v1/user", 44u32)?
+    b.add(http.Method.Patch, "/p/{project}/auth/v1/user", 45u32)?
+    b.add(http.Method.Get, "/p/{project}/auth/v1/health", 46u32)?
+
+    b.add(http.Method.Get, "/p/{project}/rest/v1/{table}", 50u32)?
+    b.add(http.Method.Post, "/p/{project}/rest/v1/{table}", 51u32)?
+    b.add(http.Method.Patch, "/p/{project}/rest/v1/{table}", 52u32)?
+    b.add(http.Method.Delete, "/p/{project}/rest/v1/{table}", 53u32)?
+    b.add(http.Method.Post, "/p/{project}/rest/v1/rpc/{function}", 54u32)?
+
+    b.add(http.Method.Get, "/p/{project}/storage/v1/bucket", 60u32)?
+    b.add(http.Method.Post, "/p/{project}/storage/v1/bucket", 61u32)?
+    b.add(http.Method.Get, "/p/{project}/storage/v1/bucket/{bucket}", 62u32)?
+    b.add(http.Method.Delete, "/p/{project}/storage/v1/bucket/{bucket}", 63u32)?
+    b.add(http.Method.Get, "/p/{project}/storage/v1/object/list/{bucket}", 64u32)?
+    b.add(http.Method.Post, "/p/{project}/storage/v1/object/sign/{bucket}/*path", 65u32)?
+    b.add(http.Method.Get, "/p/{project}/storage/v1/object/{bucket}/*path", 66u32)?
+    b.add(http.Method.Post, "/p/{project}/storage/v1/object/{bucket}/*path", 67u32)?
+    b.add(http.Method.Delete, "/p/{project}/storage/v1/object/{bucket}/*path", 68u32)?
+
+    let up: http.RoutePolicy = http.RoutePolicy { route_kind: http.RouteKind.Upgrade }
+    b.add(http.Method.Get, "/p/{project}/realtime/v1/websocket", 70u32, up)?
+}
+
+fn app_public_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+    match rid {
+        1u32 => h_ui_index(),
+        2u32 => h_ui_app_js(),
+        3u32 => h_ui_styles_css(),
+        4u32 => app_healthz(),
+        5u32 => app_readyz(state),
+        6u32 => app_metrics(state, req)?,
+        7u32 => h_mcp_info(),
+        8u32 => h_mcp_endpoint(state, req),
+        _ => app_not_found(),
+    }
+}
+
+fn app_admin_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+    match rid {
+        10u32 => h_admin_health(state, req)?,
+        11u32 => h_admin_list_projects(state, req)?,
+        12u32 => h_admin_create_project(state, req)?,
+        13u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_get_project(state, req, id)?
+        },
+        14u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_update_project_settings(state, req, id)?
+        },
+        15u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_delete_project(state, req, id)?
+        },
+        16u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_list_tables(state, req, id)?
+        },
+        17u32 => {
+            let id: str = app_param(req, 0u64)?
+            let schema: str = app_param(req, 1u64)?
+            let table: str = app_param(req, 2u64)?
+            h_admin_describe_table(state, req, id, schema, table)?
+        },
+        18u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_run_sql(state, req, id)?
+        },
+        19u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_list_migrations(state, req, id)?
+        },
+        20u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_apply_migration(state, req, id)?
+        },
+        21u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_list_keys(state, req, id)?
+        },
+        22u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_create_key(state, req, id)?
+        },
+        23u32 => {
+            let id: str = app_param(req, 0u64)?
+            let key_id: str = app_param(req, 1u64)?
+            h_admin_delete_key(state, req, id, key_id)?
+        },
+        24u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_list_users(state, req, id)?
+        },
+        25u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_create_user(state, req, id)?
+        },
+        26u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_list_buckets(state, req, id)?
+        },
+        27u32 => {
+            let id: str = app_param(req, 0u64)?
+            h_admin_create_bucket(state, req, id)?
+        },
+        28u32 => {
+            let id: str = app_param(req, 0u64)?
+            let table: str = app_param(req, 1u64)?
+            h_admin_enable_realtime(state, req, id, table)?
+        },
+        29u32 => {
+            let params: Vec<(str, str)> = parse_query(req.query())
+            h_admin_audit_log(state, req, params)?
+        },
+        30u32 => h_admin_mcp_config(state, req)?,
+        _ => app_not_found(),
+    }
+}
+
+fn app_project_with_pool(state: AppState, proj: ProjectCtx, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let params: Vec<(str, str)> = parse_query(req.query())
+    match rid {
+        40u32 => h_signup(state, proj, req)?,
+        41u32 => h_signin(state, proj, req)?,
+        42u32 => h_refresh(state, proj, req)?,
+        43u32 => h_signout(state, proj, req)?,
+        44u32 => h_get_user(state, proj, req)?,
+        45u32 => h_patch_user(state, proj, req)?,
+        46u32 => h_auth_health(),
+        50u32 => {
+            let table_ref: str = app_param(req, 1u64)?
+            h_rest_list(state, proj, req, table_ref, params)?
+        },
+        51u32 => {
+            let table_ref: str = app_param(req, 1u64)?
+            h_rest_insert(state, proj, req, table_ref, params)?
+        },
+        52u32 => {
+            let table_ref: str = app_param(req, 1u64)?
+            h_rest_update(state, proj, req, table_ref, params)?
+        },
+        53u32 => {
+            let table_ref: str = app_param(req, 1u64)?
+            h_rest_delete(state, proj, req, table_ref, params)?
+        },
+        54u32 => {
+            let function: str = app_param(req, 1u64)?
+            h_rest_rpc(state, proj, req, function)?
+        },
+        60u32 => h_list_buckets(state, proj, req)?,
+        61u32 => h_create_bucket(state, proj, req)?,
+        62u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            h_get_bucket(state, proj, req, bucket)?
+        },
+        63u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            h_delete_bucket(state, proj, req, bucket)?
+        },
+        64u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            h_list_objects(state, proj, req, bucket, params)?
+        },
+        65u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            let path: str = app_param(req, 2u64)?
+            h_sign_object(state, proj, req, bucket, path)?
+        },
+        66u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            let path: str = app_param(req, 2u64)?
+            h_download(state, proj, req, bucket, path, params)?
+        },
+        67u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            let path: str = app_param(req, 2u64)?
+            h_upload(state, proj, req, bucket, path)?
+        },
+        68u32 => {
+            let bucket: str = app_param(req, 1u64)?
+            let path: str = app_param(req, 2u64)?
+            h_delete_object(state, proj, req, bucket, path)?
+        },
+        _ => app_not_found(),
+    }
+}
+
+fn app_project_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+    if rid == 46u32 {
+        return h_auth_health()
+    }
+    let slug: str = app_param(req, 0u64)?
+    let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<http.Response, AppError> = try {
+        .Ok(provide { sql.pg.Pooled(pool) } { app_project_with_pool(state, proj, req, rid)? })
+    } catch { e => .Err(move e) }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            v
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+fn app_ws_dispatch(state: AppState, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host } fails { AppError } {
+    let slug: str = app_param(req, 0u64)?
+    let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<(http.ResponseHead, WsPending), AppError> = try {
+        .Ok(provide { sql.pg.Pooled(pool) } { rt_ws_handler(state, proj, req)? })
+    } catch { e => .Err(move e) }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            v
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+fn app_axum_allow(raw: str, path: str) -> str {
+    let has_get: bool = raw.contains("GET")
+    let has_post: bool = raw.contains("POST")
+    let has_put: bool = raw.contains("PUT")
+    let has_patch: bool = raw.contains("PATCH")
+    let has_delete: bool = raw.contains("DELETE")
+    let parts: Vec<str> = Vec.new<str>()
+    if path == "/mcp" && has_post && has_get {
+        parts.push("POST")
+        parts.push("GET")
+        parts.push("HEAD")
+        return join_strs(parts, ",")
+    }
+    if has_get {
+        parts.push("GET")
+        parts.push("HEAD")
+    }
+    if has_post {
+        parts.push("POST")
+    }
+    if has_put {
+        parts.push("PUT")
+    }
+    if has_patch {
+        parts.push("PATCH")
+    }
+    if has_delete {
+        parts.push("DELETE")
+    }
+    join_strs(parts, ",")
+}
+
+fn app_ws_extract_verdict(method: str, conn: Option<str>, upgrade: Option<str>, key: Option<str>, ver: Option<str>) -> Option<http.Response> {
+    if method != "GET" {
+        return .Some(http.Response.text(405u16, "Request method must be `GET`"))
+    }
+    let cn: bool = match conn {
+        .Some(v) => to_ascii_lower(v).contains("upgrade"),
+        .None => false,
+    }
+    if !cn {
+        return .Some(http.Response.text(400u16, "Connection header did not include 'upgrade'"))
+    }
+    let up: bool = match upgrade {
+        .Some(v) => v.trim().eq_ignore_ascii_case("websocket"),
+        .None => false,
+    }
+    if !up {
+        return .Some(http.Response.text(400u16, "`Upgrade` header did not include 'websocket'"))
+    }
+    let has_key: bool = match key {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_key {
+        return .Some(http.Response.text(400u16, "`Sec-WebSocket-Key` header missing"))
+    }
+    let ver_ok: bool = match ver {
+        .Some(v) => v.trim() == "13",
+        .None => false,
+    }
+    if !ver_ok {
+        return .Some(http.Response.text(400u16, "`Sec-WebSocket-Version` header did not include '13'"))
+    }
+    .None
+}
+
+priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>): http.Exchange needs { std.sys.Host } {
+    let pending: std.sync.Mutex<Map<u64, WsPending>> = std.sync.Mutex.new<Map<u64, WsPending>>(Map.new<u64, WsPending>())
+    let infos: std.sync.Mutex<Map<u64, ReqInfo>> = std.sync.Mutex.new<Map<u64, ReqInfo>>(Map.new<u64, ReqInfo>())
+    defer app_exchange_close(move state, move queue, move pending, move infos)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        app_register_routes(mut b)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let method: str = http.method_name(req.method())
+        let path: str = std.text.from_utf8_lossy(req.path())
+        let origin_opt: Option<str> = req.header("origin")
+        let req_id: str = match req.header("x-request-id") {
+            .Some(v) => if v.is_empty() { app_uuid_or_fallback() } else { v.clone() },
+            .None => app_uuid_or_fallback(),
+        }
+        let allowed_list: Vec<str> = app_allowed_origins(state, path.clone())
+        let cors_allowed: bool = match origin_opt {
+            .Some(o) => app_origin_allowed(allowed_list, o),
+            .None => false,
+        }
+        let is_preflight: bool = req.method() is http.Method.Options && origin_opt is .Some(_)
+        if is_preflight {
+            let info_pf: ReqInfo = ReqInfo {
+                method: method.clone(),
+                path: path.clone(),
+                origin: origin_opt.clone(),
+                cors_allowed: cors_allowed,
+                preflight: true,
+                observe: false,
+                req_id: req_id.clone(),
+                start_ms: 0u64,
+            }
+            app_info_put(infos, meta.request_id, info_pf)
+            let origin: str = match origin_opt {
+                .Some(o) => o,
+                .None => "".clone(),
+            }
+            if !cors_allowed {
+                return http.ExchangeHeadVerdict.Reply(http.Response.empty(403u16))
+            }
+            let requested_h: Option<str> = req.header("access-control-request-headers")
+            let default_h: str = "authorization, apikey, content-type, x-client-info, prefer, range"
+            let allow_h: str = match requested_h {
+                .Some(v) => if app_valid_acrh(v.clone()) { v.clone() } else { default_h.clone() },
+                .None => default_h.clone(),
+            }
+            let resp: http.Response = http.Response.empty(204u16)
+                .with_header("Access-Control-Allow-Origin", origin)
+                .with_added_header("Vary", "Origin")
+                .with_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+                .with_header("Access-Control-Allow-Headers", allow_h)
+                .with_added_header("Vary", "Access-Control-Request-Headers")
+                .with_header("Access-Control-Max-Age", "600")
+            return http.ExchangeHeadVerdict.Reply(resp)
+        }
+
+        let ip: str = if state.config.trust_proxy {
+            client_ip(req)
+        } else {
+            "unknown".clone()
+        }
+        let (group, limit) = app_rate_group(path.clone())
+        let key: str = "${ip}:${group}"
+        let ok: bool = state_rate_check(state, key, limit)
+        if !ok {
+            let info_rl: ReqInfo = ReqInfo {
+                method: method.clone(),
+                path: path.clone(),
+                origin: origin_opt.clone(),
+                cors_allowed: cors_allowed,
+                preflight: false,
+                observe: false,
+                req_id: req_id.clone(),
+                start_ms: 0u64,
+            }
+            app_info_put(infos, meta.request_id, info_rl)
+            let msg: str = "rate limit exceeded for ${group}: ${limit}/min"
+            let resp: http.Response = http.Response.json(429u16, http_error_json("rate_limited", msg)).with_header("Retry-After", "60")
+            return http.ExchangeHeadVerdict.Reply(resp)
+        }
+
+        let info_ok: ReqInfo = ReqInfo {
+            method: method,
+            path: path,
+            origin: origin_opt,
+            cors_allowed: cors_allowed,
+            preflight: false,
+            observe: false,
+            req_id: req_id,
+            start_ms: 0u64,
+        }
+        app_info_put(infos, meta.request_id, info_ok)
+        http.ExchangeHeadVerdict.Proceed
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        app_info_begin(infos, meta.request_id, app_now_ms())
+        if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
+            let rawp: str = std.text.from_utf8_lossy(req.path()).clone()
+            if app_has_dot_segment(rawp.clone()) {
+                let rm: str = http.method_name(req.method())
+                let hit: AppRawHit = app_raw_route(rm.clone(), rawp.clone())
+                if hit.allow != "" {
+                    if hit.rid == http.NO_ROUTE {
+                        if rm == "HEAD" && rawp.ends_with("/realtime/v1/websocket") {
+                            return http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`"))
+                        }
+                        return http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", hit.allow))
+                    }
+                    req.route_id = hit.rid
+                    req.match_status = 200u16
+                    req.pattern = hit.pattern.clone()
+                    req.allow = hit.allow.clone()
+                }
+            }
+        }
+        if req.match_status == 405u16 {
+            let method405: str = http.method_name(req.method())
+            let path405: str = std.text.from_utf8_lossy(req.path()).clone()
+            if method405 == "HEAD" && path405.ends_with("/realtime/v1/websocket") {
+                return http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`"))
+            }
+            let allow: str = app_axum_allow(req.allow.clone(), path405)
+            return http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", allow))
+        }
+        if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
+            return http.Outcome.Reply(app_not_found())
+        }
+        let rid: u32 = req.route_id
+        if rid >= 1u32 && rid <= 8u32 {
+            let rr: std.Result<http.Response, AppError> = try { .Ok(app_public_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+            match rr {
+                .Ok(resp) => return http.Outcome.Reply(resp),
+                .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+            }
+        }
+        if rid >= 10u32 && rid <= 30u32 {
+            let rr: std.Result<http.Response, AppError> = try { .Ok(app_admin_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+            match rr {
+                .Ok(resp) => return http.Outcome.Reply(resp),
+                .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+            }
+        }
+        if rid >= 40u32 && rid <= 68u32 {
+            let rr: std.Result<http.Response, AppError> = try { .Ok(app_project_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+            match rr {
+                .Ok(resp) => return http.Outcome.Reply(resp),
+                .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+            }
+        }
+        if rid == 70u32 {
+            let wm: str = http.method_name(req.method())
+            let wc: Option<str> = req.header("connection")
+            let wu: Option<str> = req.header("upgrade")
+            let wk: Option<str> = req.header("sec-websocket-key")
+            let wv: Option<str> = req.header("sec-websocket-version")
+            match app_ws_extract_verdict(wm, wc, wu, wk, wv) {
+                .Some(rej) => return http.Outcome.Reply(rej),
+                .None => {},
+            }
+            let wr: std.Result<(http.ResponseHead, WsPending), AppError> = try { .Ok(app_ws_dispatch(state, req)?) } catch { e => .Err(move e) }
+            match wr {
+                .Ok(pair) => {
+                    let (head, pend): (http.ResponseHead, WsPending) = pair
+                    app_pending_put(pending, meta.request_id, pend)
+                    return http.Outcome.Upgrade { head: head, flight: http.FlightId.new(meta.request_id) }
+                },
+                .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+            }
+        }
+        http.Outcome.Reply(app_not_found())
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        head.headers.set("X-Content-Type-Options", "nosniff") ?? ()
+        head.headers.set("X-Frame-Options", "DENY") ?? ()
+        head.headers.set("Referrer-Policy", "no-referrer") ?? ()
+        head.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()") ?? ()
+        head.headers.set("Cross-Origin-Opener-Policy", "same-origin") ?? ()
+        if head.headers.get("cross-origin-resource-policy") is .None {
+            head.headers.set("Cross-Origin-Resource-Policy", "same-origin") ?? ()
+        }
+        head.headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'") ?? ()
+        if state.config.public_url.starts_with("https://") {
+            head.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains") ?? ()
+        }
+
+        let info_opt: Option<ReqInfo> = app_info_get(infos, meta.request_id)
+        let default_id: str = "00000000-0000-4000-8000-000000000000"
+        let req_id: str = default_id.clone()
+        let path: str = "".clone()
+        let has_info: bool = false
+        match info_opt {
+            .Some(info) => {
+                has_info = true
+                req_id = info.req_id.clone()
+                path = info.path.clone()
+                if info.path.starts_with("/admin") || info.path == "/mcp" || info.path.starts_with("/p/") {
+                    head.headers.set("Cache-Control", "no-store") ?? ()
+                }
+                if !info.preflight && info.cors_allowed {
+                    match info.origin {
+                        .Some(origin) => {
+                            head.headers.set("Access-Control-Allow-Origin", origin) ?? ()
+                            head.headers.append("Vary", "Origin") ?? ()
+                        },
+                        .None => {},
+                    }
+                }
+                if info.observe {
+                    let now_ms: u64 = app_now_ms()
+                    let dur: u64 = if now_ms > info.start_ms { now_ms - info.start_ms } else { 0u64 }
+                    state_observe(state, info.method.clone(), head.status, dur)
+                }
+            },
+            .None => {},
+        }
+        let _ = has_info
+        head.headers.set("X-Request-Id", req_id) ?? ()
+    }
+
+    fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        let key: u64 = flight.raw()
+        let pend: Option<WsPending> = app_pending_take(pending, key)
+        match pend {
+            .Some(p) => {
+                let (cid, raw_fd, buffered): (http.ConnId, i32, std.bytes.Bytes) = http.DetachedConn.into_raw(move detached)
+                let _craw: u64 = cid.raw()
+                let start: WsStart = WsStart {
+                    raw_fd: raw_fd,
+                    buffered: buffered.into_vec(),
+                    project_id: p.project_id.clone(),
+                    slug: p.slug.clone(),
+                    role: p.role.clone(),
+                    is_service: p.is_service,
+                    dsn: p.dsn.clone(),
+                }
+                app_queue_push(queue, start)
+                app_info_remove(infos, meta.request_id)
+                Option.None
+            },
+            .None => {
+                app_info_remove(infos, meta.request_id)
+                Option.Some(move detached)
+            },
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        app_info_remove(infos, meta.request_id)
+    }
+}
+
+pub fn serve_http(state: AppState, queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>) -> u8 needs { std.sys.Host, std.tasks.Tasks, std.sys.Stdio } {
+    let metrics_sh: std.sync.Shared<std.sync.Mutex<ServerState>> = state.state.share()
+    let hub_queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>> = queue.share()
+    let layer_queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>> = queue.share()
+    let layer_state: AppState = AppState {
+        config: state.config.clone(),
+        meta_path: state.meta_path.clone(),
+        master_key: state.master_key,
+        state: state.state.share(),
+    }
+    let cfg = state.config.clone()
+    let code: u8 = 0u8
+    scope {
+        let hub: std.tasks.Task<(), std.tasks.NoError> = fork {
+            let m3 = metrics_sh.share()
+            let q3 = hub_queue.share()
+            realtime_hub_loop(m3, q3)
+        }
+        provide { std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+            provide { MiExchange(move layer_state, move layer_queue) } {
+                let opts: http.ServeOptions = http.ServeOptions {
+                    addr: cfg.bind_addr,
+                    config: http.Config { max_body: cfg.max_body_bytes },
+                }
+                code = try {
+                    let _srv = http.serve_exchange(cfg.bind_port, opts)?
+                    0u8
+                } catch {
+                    _ => 1u8,
+                }
+            }
+        }
+        std.tasks.Task.cancel(move hub)
+    }
+    std.sync.Shared.release_mutex<ServerState>(move metrics_sh)
+    std.sync.Shared.release_mutex<Vec<WsStart>>(move hub_queue)
+    code
+}

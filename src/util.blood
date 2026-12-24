@@ -1,0 +1,940 @@
+namespace bloodbase
+
+pub fn to_ascii_lower(s: str) -> str {
+    let v: Vec<u8> = Vec.new<u8>()
+    let bs: [u8] = s
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if b >= 65u8 && b <= 90u8 {
+            v.push(b + 32u8)
+        } else {
+            v.push(b)
+        }
+    }
+    let r: std.Result<str, std.Malformed> = try { std.text.from_utf8(v)? }
+    match r {
+        .Ok(x) => x,
+        .Err(_) => s.clone(),
+    }
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i64() }
+    else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_i64() }
+    else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_i64() }
+    else { -1i64 }
+}
+
+pub fn pct_decode(s: str) -> str {
+    let bs: [u8] = s
+    let v: Vec<u8> = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b == 43u8 {
+            v.push(32u8)
+            i = i + 1u64
+        } else if b == 37u8 && i + 2u64 < bs.len() {
+            let h1: i64 = hex_val(bs[i + 1u64])
+            let h2: i64 = hex_val(bs[i + 2u64])
+            if h1 >= 0i64 && h2 >= 0i64 {
+                let nv: i64 = h1 * 16i64 + h2
+                v.push(nv.to_u8())
+                i = i + 3u64
+            } else {
+                v.push(b)
+                i = i + 1u64
+            }
+        } else {
+            v.push(b)
+            i = i + 1u64
+        }
+    }
+    std.text.from_utf8_lossy(v.view_of())
+}
+
+pub fn parse_query(raw: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    let s: str = std.text.from_utf8_lossy(raw)
+    if s.is_empty() { return out }
+    for part in s.split("&") {
+        let p: str = part.trim().clone()
+        if p.is_empty() { continue }
+        match split_once_byte(p, 61u8) {
+            .Some(kv) => out.push((pct_decode(kv.0), pct_decode(kv.1))),
+            .None => out.push((pct_decode(p), "".clone())),
+        }
+    }
+    out
+}
+
+pub fn qget(params: Vec<(str, str)>, key: str) -> Option<str> {
+    for i in 0u64..params.len() {
+        let p = params[i]
+        if p.0 == key {
+            return .Some(p.1.clone())
+        }
+    }
+    .None
+}
+
+pub fn qhas(params: Vec<(str, str)>, key: str) -> bool {
+    for i in 0u64..params.len() {
+        if params[i].0 == key {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_uuid_str(s: str) -> bool {
+    let bs: [u8] = s
+    if bs.len() != 36u64 {
+        return false
+    }
+    for i in 0u64..36u64 {
+        let b: u8 = bs[i]
+        let dash: bool = i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64
+        if dash {
+            if b != 45u8 { return false }
+        } else {
+            let hx: bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+            if !hx { return false }
+        }
+    }
+    true
+}
+
+
+pub fn fmt_rfc3339_millis(t: std.time.Timestamp) -> str {
+    let full: str = std.time.format_rfc3339(t)
+    let dot: u64 = try { std.text.find(full, ".")? } catch { std.NotFound { .. } => return full }
+    let out: str = ""
+    out.push(full[0u64..(dot + 4u64)])
+    out.push("Z")
+    out
+}
+
+pub fn rfc3339_after_secs(secs: i64) -> str needs { std.sys.Clock } {
+    let t: std.time.Timestamp = ts_after_secs(secs)
+    fmt_rfc3339_millis(t)
+}
+
+pub fn rfc3339_minus_days(days: i64) -> str needs { std.sys.Clock } {
+    let t: std.time.Timestamp = std.sys.Clock.wall()
+    let t2: std.time.Timestamp = std.time.add(t, std.time.seconds(-(days * 86400i64))) ?? t
+    fmt_rfc3339_millis(t2)
+}
+
+pub fn now_rfc3339() -> str needs { std.sys.Clock } {
+    let t: std.time.Timestamp = std.sys.Clock.wall()
+    let full: str = std.time.format_rfc3339(t)
+    let dot: u64 = try { std.text.find(full, ".")? } catch { std.NotFound { .. } => return full }
+    let out: str = ""
+    out.push(full[0u64..(dot + 4u64)])
+    out.push("Z")
+    out
+}
+
+pub fn ts_after_secs(secs: i64) -> std.time.Timestamp needs { std.sys.Clock } {
+    let t: std.time.Timestamp = std.sys.Clock.wall()
+    std.time.add(t, std.time.seconds(secs)) ?? t
+}
+
+pub fn ts_minus_days_rfc3339(days: i64) -> str needs { std.sys.Clock } {
+    let t: std.time.Timestamp = std.sys.Clock.wall()
+    let t2: std.time.Timestamp = std.time.add(t, std.time.seconds(-(days * 86400i64))) ?? t
+    std.time.format_rfc3339(t2)
+}
+
+pub fn parse_u64_opt(s: str) -> Option<u64> {
+    let v: u64 = try { std.text.parse_u64(s)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(v)
+}
+
+pub fn parse_i64_opt(s: str) -> Option<i64> {
+    let v: i64 = try { std.text.parse_i64(s)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(v)
+}
+
+pub fn parse_bool_env(s: str) -> Option<bool> {
+    let low: str = std.text.lower(s)
+    match low {
+        "1" | "true" | "yes" | "on" => .Some(true),
+        "0" | "false" | "no" | "off" => .Some(false),
+        _ => .None,
+    }
+}
+
+pub fn split_once_owned(s: str, sep: str) -> Option<(str, str)> {
+    let at: u64 = try { std.text.find(s, sep)? } catch { std.NotFound { .. } => return .None }
+    let left: str = s[0u64..at].clone()
+    let right: str = s[(at + sep.len())..s.len()].clone()
+    .Some((left, right))
+}
+
+pub fn split_once_byte(s: str, sep: u8) -> Option<(str, str)> {
+    let bs: [u8] = s
+    let n: u64 = bs.len()
+    let at: u64 = std.bytes.find_byte(bs, 0u64, n, sep)
+    if at >= n { return .None }
+    let left: str = s[0u64..at].clone()
+    let right: str = s[(at + 1u64)..n].clone()
+    .Some((left, right))
+}
+
+pub fn slugify(input: str) -> str {
+    let out: str = ""
+    let last_sep: bool = false
+    let bs: [u8] = input
+    for i in 0u64..bs.len() {
+        let b0: u8 = bs[i]
+        let b: u8 = if b0 >= 65u8 && b0 <= 90u8 { b0 + 32u8 } else { b0 }
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            out.push_byte(b)
+            last_sep = false
+        } else if !last_sep && !out.is_empty() {
+            out.push("_")
+            last_sep = true
+        }
+    }
+    while out.ends_with("_") {
+        let n: u64 = out.len()
+        out = out[0u64..(n - 1u64)].clone()
+    }
+    if out.is_empty() {
+        out.push("project")
+    }
+    if out.len() > 0u64 && out.byte(0u64) >= 48u8 && out.byte(0u64) <= 57u8 {
+        out = "p_${out}"
+    }
+    if out.len() > 24u64 {
+        out = out[0u64..24u64].clone()
+        while out.ends_with("_") {
+            let n: u64 = out.len()
+            out = out[0u64..(n - 1u64)].clone()
+        }
+    }
+    while out.len() < 3u64 {
+        out.push("x")
+    }
+    out
+}
+
+pub fn is_reserved_slug(slug: str) -> bool {
+    let reserved = [
+        "admin", "auth", "rest", "storage", "realtime", "mcp", "p", "api", "health",
+        "metrics", "readyz", "static", "assets", "www",
+    ]
+    for r in reserved {
+        if r == slug { return true }
+    }
+    false
+}
+
+pub fn validate_slug(slug: str) -> () fails { AppError } {
+    if is_reserved_slug(slug) {
+        fail AppError.BadRequest { msg: "slug ${slug} is reserved" }
+    }
+    if slug.len() < 3u64 || slug.len() > 32u64 {
+        fail AppError.BadRequest { msg: "slug must be between 3 and 32 characters" }
+    }
+    let bs: [u8] = slug
+    let first: u8 = bs[0]
+    if !(first >= 97u8 && first <= 122u8) {
+        fail AppError.BadRequest { msg: "slug must start with a lowercase letter" }
+    }
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8) {
+            fail AppError.BadRequest { msg: "slug can only contain lowercase letters, digits and underscores" }
+        }
+    }
+}
+
+pub fn validate_ident(ident: str) -> () fails { AppError } {
+    let bs: [u8] = ident
+    if bs.len() == 0u64 || bs.len() > 63u64 {
+        fail AppError.BadRequest { msg: "invalid identifier length: ${ident}" }
+    }
+    let first: u8 = bs[0]
+    let is_alpha: bool = (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8
+    if !is_alpha {
+        fail AppError.BadRequest { msg: "invalid identifier: ${ident}" }
+    }
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok {
+            fail AppError.BadRequest { msg: "invalid identifier: ${ident}" }
+        }
+    }
+}
+
+pub fn quote_ident(ident: str) -> str {
+    let out: str = "\""
+    out.push(std.text.replace(ident, "\"", "\"\""))
+    out.push("\"")
+    out
+}
+
+pub fn quote_literal(value: str) -> str {
+    let out: str = "'"
+    out.push(std.text.replace(value, "'", "''"))
+    out.push("'")
+    out
+}
+
+pub fn parse_table_ref(input: str) -> (str, str) fails { AppError } {
+    let schema: str = "public"
+    let table: str = ""
+    let dot: u64 = try { std.text.find(input, ".")? } catch { std.NotFound { .. } => {
+        validate_ident(input)?
+        return ("public", input.clone())
+    } }
+    schema = input[0u64..dot].clone()
+    let rest: str = input[(dot + 1u64)..input.len()].clone()
+    if rest.contains(".") {
+        fail AppError.BadRequest { msg: "invalid table reference: ${input}" }
+    }
+    table = rest
+    validate_ident(schema)?
+    validate_ident(table)?
+    (schema, table)
+}
+
+pub fn table_ref_sql(schema: str, table: str) -> str fails { AppError } {
+    validate_ident(schema)?
+    validate_ident(table)?
+    "${quote_ident(schema)}.${quote_ident(table)}"
+}
+
+pub fn sql_tokens(lower: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let cur: str = ""
+    let bs: [u8] = lower
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if ok {
+            cur.push_byte(b)
+        } else if !cur.is_empty() {
+            out.push(cur.clone())
+            cur = ""
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    out
+}
+
+pub fn is_read_only_sql(sql: str) -> bool {
+    let stripped: str = strip_sql_for_scan(sql)
+    let lower: str = std.text.lower(stripped.trim())
+    let tokens: Vec<str> = sql_tokens(lower)
+    if tokens.len() == 0u64 { return false }
+    let first: str = tokens[0]
+    if first == "select" || first == "values" { return true }
+    if first == "with" {
+        for t in tokens {
+            if t == "insert" || t == "update" || t == "delete" || t == "merge" || t == "truncate" || t == "copy" {
+                return false
+            }
+        }
+        return true
+    }
+    false
+}
+
+pub fn single_statement(sql: str) -> bool {
+    let trimmed: str = sql.trim().clone()
+    if trimmed.ends_with(";") {
+        trimmed = trimmed[(0u64)..(trimmed.len() - 1u64)].clone()
+    }
+    trimmed = trimmed.trim().clone()
+    !trimmed.is_empty() && !trimmed.contains(";")
+}
+
+pub fn blocked_sql_feature(sql: str) -> Option<str> {
+    let lower: str = std.text.lower(sql)
+    let bs: [u8] = lower
+    let compact: str = ""
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if ok { compact.push_byte(b) }
+    }
+    let blocked = [
+        ("pg_read_file", "pg_read_file"),
+        ("pg_read_binary_file", "pg_read_binary_file"),
+        ("pg_write_file", "pg_write_file"),
+        ("pg_write_binary_file", "pg_write_binary_file"),
+        ("pg_ls_dir", "pg_ls_dir"),
+        ("lo_import", "lo_import"),
+        ("lo_export", "lo_export"),
+        ("dblink", "dblink"),
+        ("altersystem", "ALTER SYSTEM"),
+        ("createrole", "CREATE ROLE"),
+        ("droprole", "DROP ROLE"),
+        ("createextension", "CREATE EXTENSION"),
+    ]
+    for pair in blocked {
+        let (needle, label) = pair
+        if compact.contains(needle) {
+            return .Some(label.clone())
+        }
+    }
+    if compact.contains("securitydefiner") {
+        return .Some("SECURITY DEFINER")
+    }
+    let tokens: Vec<str> = sql_tokens(lower)
+    if tokens.len() == 0u64 { return .None }
+    if tokens[0] == "do" {
+        return .Some("DO block")
+    }
+    if tokens[0] == "copy" {
+        for t in tokens {
+            if t == "program" { return .Some("COPY PROGRAM") }
+        }
+    }
+    .None
+}
+
+pub fn validate_user_metadata(data: std.json.Value) -> () fails { AppError } {
+    if !data.is_object() {
+        fail AppError.BadRequest { msg: "data must be an object" }
+    }
+    let size: u64 = data.encode().len()
+    if size > 4096u64 {
+        fail AppError.PayloadTooLarge
+    }
+}
+
+pub fn is_valid_email(email: str) -> bool {
+    let bs: [u8] = email
+    let n: u64 = bs.len()
+    if n < 3u64 || n > 254u64 {
+        return false
+    }
+    for i in 0u64..n {
+        let b: u8 = bs[i]
+        if b <= 32u8 || b == 127u8 { return false }
+    }
+    let at: u64 = std.bytes.find_byte(bs, 0u64, n, 64u8)
+    if at == 0u64 || at >= n { return false }
+    let domain: str = email[(at + 1u64)..n]
+    if domain.len() == 0u64 { return false }
+    if domain.contains("@") { return false }
+    if !domain.contains(".") || domain.starts_with(".") || domain.ends_with(".") { return false }
+    true
+}
+
+fn is_metadata_ip4(bits: u32) -> bool {
+    bits == 0xa9fea9feu32 || bits == 0x646464c8u32 || bits == 0xa9feaa02u32
+}
+
+fn is_metadata_ip(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        std.sys.IpAddr.V4(v4) => is_metadata_ip4(v4.bits()),
+        std.sys.IpAddr.V6(v6) => v6.hi == 0xfd000ec200000000u64 && v6.lo == 0x0000000000000254u64,
+    }
+}
+
+fn validate_dsn_ip(ip: std.sys.IpAddr, allow_local: bool) -> Option<str> {
+    if is_metadata_ip(ip) {
+        return .Some("cloud metadata address is blocked")
+    }
+    if allow_local {
+        return .None
+    }
+    let blocked: bool = match ip {
+        std.sys.IpAddr.V4(v4) => {
+            let bits: u32 = v4.bits()
+            let a: u32 = (bits >> 24u32) & 0xffu32
+            let b: u32 = (bits >> 16u32) & 0xffu32
+            (a == 127u32) || (a == 169u32 && b == 254u32) || bits == 0u32
+        },
+        std.sys.IpAddr.V6(v6) => {
+            let hi: u64 = v6.hi
+            let lo: u64 = v6.lo
+            let loopback: bool = hi == 0u64 && lo == 1u64
+            let unspecified: bool = hi == 0u64 && lo == 0u64
+            let link_local: bool = (hi >> 48u32) == 0xfe80u64
+            let v4_mapped: bool = hi == 0u64 && (lo >> 32u32) == 0xffffu64
+            let mapped_bits: u32 = (lo & 0xffffffffu64).to_u32()
+            let mapped_a: u32 = (mapped_bits >> 24u32) & 0xffu32
+            let mapped_b: u32 = (mapped_bits >> 16u32) & 0xffu32
+            loopback || unspecified || link_local
+                || (v4_mapped && (mapped_a == 127u32 || (mapped_a == 169u32 && mapped_b == 254u32) || mapped_bits == 0u32))
+        },
+    }
+    if blocked {
+        .Some("loopback or link-local dsn is blocked; set RUSTBASE_ALLOW_LOCAL_DSN=true to allow it")
+    } else {
+        .None
+    }
+}
+
+pub fn validate_dsn_host(dsn: str, allow_local: bool) -> Option<str> {
+    let vr: std.Result<std.url.UrlView, std.Malformed> = try std.url.parse_view(dsn)
+    let parsed: std.url.UrlView = match vr {
+        .Ok(v) => v,
+        .Err(_) => return .Some("invalid dsn"),
+    }
+    let scheme: str = std.text.lower(parsed.scheme)
+    if scheme != "postgres" && scheme != "postgresql" {
+        return .Some("dsn scheme must be postgres or postgresql")
+    }
+    match parsed.query {
+        .Some(q) => {
+            let qo: str = q.to_owned()
+            for pair in qo.split("&") {
+                let key: str = match split_once_byte(pair, 61u8) {
+                    .Some(p) => p.0,
+                    .None => pair.clone(),
+                }
+                if key == "host" || key == "hostaddr" {
+                    return .Some("dsn host must be in the authority; host/hostaddr query parameters are blocked")
+                }
+            }
+        },
+        .None => {},
+    }
+    let raw_host: str = parsed.host.to_owned()
+    if raw_host.len() == 0u64 {
+        return .Some("dsn must include a host")
+    }
+    let host: str = raw_host
+    if host.starts_with("[") && host.ends_with("]") {
+        host = host[1u64..(host.len() - 1u64)].clone()
+    }
+    let lower: str = std.text.lower(host)
+    if host.contains("%") {
+        return .Some("scoped IPv6 dsn host is blocked")
+    }
+    if lower == "metadata.google.internal" || lower == "metadata" {
+        return .Some("cloud metadata host is blocked")
+    }
+    let ipr: std.Result<std.sys.IpAddr, std.Malformed> = try std.sys.IpAddr.parse(lower)
+    match ipr {
+        .Ok(ip) => return validate_dsn_ip(ip, allow_local),
+        .Err(_) => {},
+    }
+    let domain: str = lower.clone()
+    if domain.ends_with(".") {
+        domain = domain[0u64..(domain.len() - 1u64)].clone()
+    }
+    if domain == "localhost" || domain.ends_with(".localhost") {
+        if !allow_local {
+            return .Some("loopback dsn is blocked; set RUSTBASE_ALLOW_LOCAL_DSN=true to allow it")
+        }
+    }
+    if is_ambiguous_numeric_host(domain) {
+        return .Some("ambiguous numeric dsn host is blocked; use a canonical IPv4 or IPv6 address")
+    }
+    .None
+}
+
+fn is_ambiguous_numeric_host(host: str) -> bool {
+    if host.len() == 0u64 { return false }
+    if host.starts_with("0x") {
+        let rest: str = host[2u64..host.len()]
+        if rest.len() == 0u64 { return false }
+        for i in 0u64..rest.len() {
+            if !is_hex_char(rest.byte(i)) { return false }
+        }
+        return true
+    }
+    for i in 0u64..host.len() {
+        let b: u8 = host.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || b == 46u8) { return false }
+    }
+    true
+}
+
+pub fn client_ip(req: http.Request) -> str {
+    match req.header("x-forwarded-for") {
+        .Some(v) => {
+            for part in v.split(",") {
+                let t: str = part.trim().clone()
+                if !t.is_empty() { return t }
+            }
+        },
+        .None => {},
+    }
+    match req.header("x-real-ip") {
+        .Some(v) => { if !v.is_empty() { return v.clone() } },
+        .None => {},
+    }
+    "unknown"
+}
+
+pub fn constant_time_eq(a: str, b: str) -> bool {
+    std.crypto.ct_eq(a, b)
+}
+
+pub fn random_password() -> str needs { std.sys.Random } fails { AppError } {
+    random_hex(24u64)?
+}
+
+pub fn redact_sql_literals(sql: str) -> str {
+    let out: str = ""
+    let in_literal: bool = false
+    let bs: [u8] = sql
+    let n: u64 = bs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = bs[i]
+        if ch == 39u8 {
+            if in_literal && i + 1u64 < n && bs[i + 1u64] == 39u8 {
+                i += 2u64
+                continue
+            }
+            in_literal = !in_literal
+            out.push("'")
+            i += 1u64
+        } else if in_literal {
+            i += 1u64
+        } else {
+            out.push_byte(ch)
+            i += 1u64
+        }
+    }
+    out
+}
+
+pub fn transaction_control_statement(sql: str) -> Option<str> {
+    let stripped: str = strip_sql_for_scan(sql)
+    for statement in stripped.split(";") {
+        let tokens: Vec<str> = sql_tokens(std.text.lower(statement))
+        if tokens.len() == 0u64 { continue }
+        let first: str = tokens[0]
+        let second: str = if tokens.len() >= 2u64 { tokens[1] } else { "" }
+        let blocked: bool = first == "begin" || first == "commit" || first == "rollback" || first == "abort"
+            || first == "savepoint" || first == "start" || first == "end"
+            || (first == "release" && second == "savepoint")
+            || (first == "prepare" && second == "transaction")
+        if blocked {
+            if second.len() > 0u64 {
+                return .Some("${first} ${second}")
+            }
+            return .Some(first.clone())
+        }
+    }
+    .None
+}
+
+pub fn strip_sql_for_scan(sql: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let bs: [u8] = sql
+    let n: u64 = bs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = bs[i]
+        if c == 45u8 && i + 1u64 < n && bs[i + 1u64] == 45u8 {
+            while i < n && bs[i] != 10u8 { i += 1u64 }
+            out.push_byte(10u8)
+            continue
+        }
+        if c == 47u8 && i + 1u64 < n && bs[i + 1u64] == 42u8 {
+            let depth: u64 = 1u64
+            i += 2u64
+            while i < n && depth > 0u64 {
+                if bs[i] == 47u8 && i + 1u64 < n && bs[i + 1u64] == 42u8 {
+                    depth += 1u64
+                    i += 2u64
+                } else if bs[i] == 42u8 && i + 1u64 < n && bs[i + 1u64] == 47u8 {
+                    depth -= 1u64
+                    i += 2u64
+                } else {
+                    i += 1u64
+                }
+            }
+            out.push_byte(32u8)
+            continue
+        }
+        if c == 39u8 {
+            let prev: u8 = if out.len() > 0u64 { out.byte(out.len() - 1u64) } else { 0u8 }
+            let before_prev: u8 = if out.len() > 1u64 { out.byte(out.len() - 2u64) } else { 0u8 }
+            let escape: bool = (prev == 101u8 || prev == 69u8)
+                && !((before_prev >= 97u8 && before_prev <= 122u8) || (before_prev >= 65u8 && before_prev <= 90u8)
+                    || (before_prev >= 48u8 && before_prev <= 57u8) || before_prev == 95u8)
+            i += 1u64
+            while i < n {
+                if escape && bs[i] == 92u8 {
+                    i += 2u64
+                    continue
+                }
+                if bs[i] == 39u8 {
+                    if i + 1u64 < n && bs[i + 1u64] == 39u8 {
+                        i += 2u64
+                        continue
+                    }
+                    i += 1u64
+                    break
+                }
+                i += 1u64
+            }
+            out.push_byte(32u8)
+            continue
+        }
+        if c == 34u8 {
+            i += 1u64
+            while i < n {
+                if bs[i] == 34u8 {
+                    if i + 1u64 < n && bs[i + 1u64] == 34u8 {
+                        i += 2u64
+                        continue
+                    }
+                    i += 1u64
+                    break
+                }
+                i += 1u64
+            }
+            out.push_byte(32u8)
+            continue
+        }
+        if c == 36u8 {
+            let j: u64 = i + 1u64
+            while j < n {
+                let b: u8 = bs[j]
+                let ok: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+                    || (b >= 48u8 && b <= 57u8) || b == 95u8
+                if !ok { break }
+                j += 1u64
+            }
+            if j < n && bs[j] == 36u8 {
+                let tag_len: u64 = j - i + 1u64
+                let k: u64 = j + 1u64
+                let found: bool = false
+                let end_at: u64 = 0u64
+                while k + tag_len <= n {
+                    let same: bool = true
+                    for t in 0u64..tag_len {
+                        if bs[k + t] != bs[i + t] { same = false; break }
+                    }
+                    if same {
+                        found = true
+                        end_at = k + tag_len
+                        break
+                    }
+                    k += 1u64
+                }
+                if found {
+                    i = end_at
+                    out.push_byte(32u8)
+                    continue
+                }
+            }
+            out.push_byte(c)
+            i += 1u64
+            continue
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+pub fn with_credentials(admin_url: str, user: str, password: str, database: str) -> str fails { AppError } {
+    let vr: std.Result<std.url.UrlView, std.Malformed> = try std.url.parse_view(admin_url)
+    let v: std.url.UrlView = match vr {
+        .Ok(x) => x,
+        .Err(_) => fail AppError.Internal { detail: "PG_ADMIN_URL is not a valid URL" },
+    }
+    let out: str = "${std.text.lower(v.scheme)}://${user}:${password}@${std.text.lower(v.host)}"
+    match v.port {
+        .Some(p) => out.push(":${p}"),
+        .None => {},
+    }
+    out.push("/")
+    out.push(database)
+    match v.query {
+        .Some(q) => {
+            out.push("?")
+            out.push(q)
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn dsn_database(dsn: str) -> Option<str> {
+    let vr: std.Result<std.url.UrlView, std.Malformed> = try std.url.parse_view(dsn)
+    let v: std.url.UrlView = match vr { .Ok(x) => x, .Err(_) => return .None }
+    let p: str = v.path.to_owned()
+    let db: str = p
+    if db.starts_with("/") {
+        db = db[1u64..db.len()].clone()
+    }
+    if db.is_empty() { .None } else { .Some(db) }
+}
+
+pub fn redact_dsn(dsn: str) -> str {
+    let vr: std.Result<std.url.UrlView, std.Malformed> = try std.url.parse_view(dsn)
+    let v: std.url.UrlView = match vr { .Ok(x) => x, .Err(_) => return "<invalid dsn>" }
+    let userinfo: str = v.userinfo.to_owned()
+    let user: str = userinfo.clone()
+    match split_once_byte(userinfo, 58u8) {
+        .Some(p) => { user = p.0 },
+        .None => {},
+    }
+    let out: str = "${std.text.lower(v.scheme)}://"
+    if user.len() > 0u64 || userinfo.len() > 0u64 {
+        out.push(user)
+        out.push(":***@")
+    }
+    out.push(v.host)
+    match v.port {
+        .Some(p) => out.push(":${p}"),
+        .None => {},
+    }
+    out.push(v.path)
+    match v.query {
+        .Some(q) => {
+            out.push("?")
+            out.push(q)
+        },
+        .None => {},
+    }
+    out
+}
+
+test "util basics" {
+    assert slugify("Hola Mundo 123") == "hola_mundo_123"
+    assert slugify("proyecto_1") == "proyecto_1"
+    assert slugify("123") == "p_123"
+    assert slugify("") == "project"
+    assert slugify("this_is_a_very_long_project_name_here") == "this_is_a_very_long_proj"
+    assert is_reserved_slug("admin")
+    assert !is_reserved_slug("demo")
+    validate_slug("proyecto_1")?
+    let r: std.Result<(), AppError> = try validate_slug("admin")
+    assert r.is_err()
+    assert quote_ident("a\"b") == "\"a\"\"b\""
+    assert quote_literal("a'b") == "'a''b'"
+    assert is_read_only_sql("SELECT * FROM todos")
+    assert is_read_only_sql("WITH x AS (SELECT 1) SELECT * FROM x")
+    assert !is_read_only_sql("EXPLAIN SELECT * FROM todos")
+    assert !is_read_only_sql("WITH x AS (DELETE FROM todos RETURNING *) SELECT * FROM x")
+    assert single_statement("SELECT 1;")
+    assert !single_statement("SELECT 1; DROP TABLE todos")
+    assert (blocked_sql_feature("COPY (SELECT 1) TO PROGRAM 'id'") ?? "") == "COPY PROGRAM"
+    assert (blocked_sql_feature("SELECT pg_read_file('/etc/passwd')") ?? "") == "pg_read_file"
+    assert (blocked_sql_feature("CREATE ROLE evil LOGIN") ?? "") == "CREATE ROLE"
+    assert (blocked_sql_feature("DO $$$$ BEGIN END $$$$") ?? "") == "DO block"
+    assert blocked_sql_feature("SELECT * FROM todos WHERE id = $1") is .None
+    assert redact_sql_literals("INSERT INTO t (email) VALUES ('a@b.com')") == "INSERT INTO t (email) VALUES ('')"
+    assert redact_sql_literals("SELECT * FROM t WHERE name = 'O''Brien'") == "SELECT * FROM t WHERE name = ''"
+    assert (transaction_control_statement("CREATE TABLE t (id int); COMMIT; DROP TABLE t;") ?? "") == "commit"
+    assert transaction_control_statement("CREATE TABLE t (id int);\n-- COMMIT\nSELECT 1") is .None
+    assert transaction_control_statement("INSERT INTO t VALUES ('COMMIT; DROP TABLE t')") is .None
+    assert transaction_control_statement("CREATE FUNCTION f() RETURNS int AS $$$$ BEGIN RETURN 1; END $$$$ LANGUAGE plpgsql") is .None
+    assert (transaction_control_statement("START TRANSACTION") ?? "") == "start transaction"
+    assert is_valid_email("ana@example.com")
+    assert !is_valid_email("ana@")
+    assert validate_dsn_host("postgres://u:p@db.example.com:5432/app", false) is .None
+    assert validate_dsn_host("postgres://u:p@10.0.0.5:5432/app", false) is .None
+    assert validate_dsn_host("postgres://u:p@localhost:5432/app", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@localhost:5432/app", true) is .None
+    assert validate_dsn_host("postgres://u:p@127.0.0.1:5432/app", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@127.1:5432/app", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@127.1:5432/app", true) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@0x7f000001:5432/app", true) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@[::1]:5432/app", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@[::ffff:127.0.0.1]:5432/app", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@169.254.169.254/latest", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@100.100.100.200/latest", false) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@[fd00:ec2::254]/latest", true) is .Some(_)
+    assert validate_dsn_host("postgres://u:p@db.example.com/app?host=169.254.169.254", false) is .Some(_)
+    assert validate_dsn_host("sqlite://local.db", false) is .Some(_)
+    assert with_credentials("postgres://u:p@127.0.0.1:5432/postgres", "rb_demo_owner", "abc", "rb_demo")? == "postgres://rb_demo_owner:abc@127.0.0.1:5432/rb_demo"
+    assert redact_dsn("postgres://u:secret@db.example.com:5432/app") == "postgres://u:***@db.example.com:5432/app"
+}
+
+pub fn join_strs(xs: Vec<str>, sep: str) -> str {
+    let out: str = ""
+    for i in 0u64..xs.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(xs[i])
+    }
+    out
+}
+
+pub fn parse_pg_text_array(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let bs: [u8] = text
+    let n: u64 = bs.len()
+    let i: u64 = 0u64
+    let mut_i: u64 = i
+    while mut_i < n && bs[mut_i] != 123u8 {
+        mut_i = mut_i + 1u64
+    }
+    if mut_i >= n { return out }
+    mut_i = mut_i + 1u64
+    while mut_i < n {
+        while mut_i < n && (bs[mut_i] == 44u8 || bs[mut_i] == 32u8) {
+            mut_i = mut_i + 1u64
+        }
+        if mut_i >= n || bs[mut_i] == 125u8 { break }
+        let v: Vec<u8> = Vec.new<u8>()
+        if bs[mut_i] == 34u8 {
+            mut_i = mut_i + 1u64
+            while mut_i < n {
+                let c: u8 = bs[mut_i]
+                if c == 92u8 && mut_i + 1u64 < n {
+                    v.push(bs[mut_i + 1u64])
+                    mut_i = mut_i + 2u64
+                } else if c == 34u8 {
+                    mut_i = mut_i + 1u64
+                    break
+                } else {
+                    v.push(c)
+                    mut_i = mut_i + 1u64
+                }
+            }
+        } else {
+            while mut_i < n && bs[mut_i] != 44u8 && bs[mut_i] != 125u8 {
+                v.push(bs[mut_i])
+                mut_i = mut_i + 1u64
+            }
+        }
+        out.push(std.text.from_utf8_lossy(v.view_of()))
+        if mut_i < n && bs[mut_i] == 44u8 {
+            mut_i = mut_i + 1u64
+        }
+    }
+    out
+}
+
+pub fn now_ms_u64() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000u64
+}
+
+/// Best-effort chmod by path (open + fchmod), matching Rust's set_permissions.
+pub fn fs_set_mode(path: str, mode: u32) -> bool needs { std.sys.Fs } {
+    let or: std.Result<std.os.Fd, std.sys.IoError> = try { .Ok(std.sys.Fs.open(path, std.sys.OpenHow.Read)?) } catch { e => .Err(move e) }
+    match or {
+        .Ok(fd) => {
+            let mr: std.Result<(), std.sys.IoError> = try { .Ok(std.sys.set_file_mode(fd, mode)?) } catch { e => .Err(move e) }
+            let _ = try { std.sys.Fs.close(fd)? } catch { _ => () }
+            match mr {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Best-effort 0700 on a directory, like RustBase's harden_dir.
+pub fn harden_dir(path: str) -> () needs { std.sys.Fs } {
+    let _ = fs_set_mode(path, 448u32)
+}

@@ -1,0 +1,4607 @@
+{
+ "phase": "s3",
+ "steps": 93,
+ "diffs": 0,
+ "observations": {
+  "blood": [
+   {
+    "step": "mcp no auth",
+    "status": 401,
+    "json": {
+     "error": "missing bearer token"
+    },
+    "headers": {
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "mcp bad auth",
+    "status": 401,
+    "json": {
+     "error": "invalid bearer token"
+    },
+    "headers": {
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "mcp bad json",
+    "status": 400,
+    "raw": "Failed to parse the request body as JSON: key must be a string at line 1 column 2",
+    "headers": {
+     "content-type": "text/plain; charset=utf-8"
+    }
+   },
+   {
+    "step": "mcp initialize",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {
+       "tools": {
+        "listChanged": false
+       }
+      },
+      "serverInfo": {
+       "name": "rustbase",
+       "version": "0.1.0"
+      },
+      "instructions": "RustBase administra proyectos PostgreSQL. Usa list_projects, create_project, apply_migration y create_api_key para levantar un backend completo."
+     }
+    }
+   },
+   {
+    "step": "mcp notification initialized",
+    "status": 204
+   },
+   {
+    "step": "mcp ping",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": "p1",
+     "result": {}
+    }
+   },
+   {
+    "step": "mcp no id",
+    "status": 204
+   },
+   {
+    "step": "mcp missing method",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "error": {
+      "code": -32600,
+      "message": "invalid request: missing method"
+     }
+    }
+   },
+   {
+    "step": "mcp unknown method",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "error": {
+      "code": -32601,
+      "message": "method not found: resources/list"
+     }
+    }
+   },
+   {
+    "step": "mcp tools list",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "tools": [
+       {
+        "name": "list_projects",
+        "description": "Lista todos los proyectos con su estado y URLs.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {}
+        }
+       },
+       {
+        "name": "create_project",
+        "description": "Crea un proyecto PostgreSQL nuevo (modo provision) o conecta uno existente (modo external).",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string",
+           "description": "Nombre visible, por ejemplo Acme"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "provision",
+            "external"
+           ],
+           "default": "provision"
+          },
+          "dsn": {
+           "type": "string",
+           "description": "DSN requerido si mode=external"
+          }
+         },
+         "required": [
+          "name"
+         ]
+        }
+       },
+       {
+        "name": "delete_project",
+        "description": "Borra un proyecto. Requiere confirm=true. Si es gestionado, borra la base y los roles.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string",
+           "description": "Slug del proyecto"
+          },
+          "confirm": {
+           "type": "boolean",
+           "const": true
+          }
+         },
+         "required": [
+          "confirm"
+         ]
+        }
+       },
+       {
+        "name": "project_info",
+        "description": "Detalle del proyecto, URLs y ejemplos de conexión.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "list_tables",
+        "description": "Lista las tablas del proyecto con su cantidad de columnas.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "describe_table",
+        "description": "Muestra columnas, tipos y defaults de una tabla.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "table": {
+           "type": "string",
+           "description": "tabla o schema.tabla"
+          }
+         },
+         "required": [
+          "table"
+         ]
+        }
+       },
+       {
+        "name": "run_sql",
+        "description": "Ejecuta SQL. Por defecto es read_only. Para escribir hay que pasar read_only=false explícito.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "sql": {
+           "type": "string"
+          },
+          "read_only": {
+           "type": "boolean",
+           "default": true
+          }
+         },
+         "required": [
+          "sql"
+         ]
+        }
+       },
+       {
+        "name": "apply_migration",
+        "description": "Aplica SQL versionado y lo registra en el historial del proyecto.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "sql": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "name",
+          "sql"
+         ]
+        }
+       },
+       {
+        "name": "list_migrations",
+        "description": "Historial de migraciones aplicadas.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "create_api_key",
+        "description": "Emite una API key. El secreto se devuelve una sola vez.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "role": {
+           "type": "string",
+           "enum": [
+            "anon",
+            "authenticated",
+            "service"
+           ],
+           "default": "service"
+          }
+         }
+        }
+       },
+       {
+        "name": "list_api_keys",
+        "description": "Lista API keys sin revelar secretos.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "create_bucket",
+        "description": "Crea un bucket de storage.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "public": {
+           "type": "boolean",
+           "default": false
+          }
+         },
+         "required": [
+          "name"
+         ]
+        }
+       },
+       {
+        "name": "list_buckets",
+        "description": "Lista los buckets del proyecto.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "create_user",
+        "description": "Crea un usuario de auth con email y contraseña.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "email": {
+           "type": "string"
+          },
+          "password": {
+           "type": "string"
+          },
+          "data": {
+           "type": "object"
+          }
+         },
+         "required": [
+          "email",
+          "password"
+         ]
+        }
+       },
+       {
+        "name": "list_users",
+        "description": "Lista usuarios de auth.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       {
+        "name": "enable_realtime",
+        "description": "Instala el trigger de realtime en una tabla.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "table": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "table"
+         ]
+        }
+       },
+       {
+        "name": "get_audit_log",
+        "description": "Últimas acciones registradas.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "limit": {
+           "type": "integer",
+           "default": 50
+          }
+         }
+        }
+       },
+       {
+        "name": "connection_info",
+        "description": "URLs y ejemplos de cliente para el proyecto.",
+        "inputSchema": {
+         "type": "object",
+         "properties": {
+          "project_id": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "step": "mcp batch mixed",
+    "status": 200,
+    "json": [
+     {
+      "jsonrpc": "2.0",
+      "id": 10,
+      "result": {}
+     },
+     {
+      "jsonrpc": "2.0",
+      "id": 11,
+      "result": {
+       "content": [
+        {
+         "type": "text",
+         "text": [
+          {
+           "id": "<PID>",
+           "name": "<NAME>",
+           "slug": "<SLUG>",
+           "db_name": "rb_<SLUG>",
+           "status": "active",
+           "api_url": "<BASE>/p/<SLUG>",
+           "settings": {
+            "cors_origins": [
+             "https://app.example.com"
+            ],
+            "max_rows": 50,
+            "jwt_expiry_secs": 300,
+            "refresh_expiry_secs": 600,
+            "storage_max_bytes": 1000000,
+            "storage_quota_bytes": 500000,
+            "storage_max_objects": 50,
+            "realtime_enabled": true,
+            "signup_enabled": true,
+            "anon_role_enabled": false
+           },
+           "created_at": "<TS>",
+           "updated_at": "<TS>"
+          }
+         ]
+        }
+       ],
+       "isError": false
+      }
+     }
+    ]
+   },
+   {
+    "step": "mcp batch notif only",
+    "status": 204
+   },
+   {
+    "step": "mcp batch too large",
+    "status": 400,
+    "json": {
+     "error": "batch too large; maximum 50 requests"
+    }
+   },
+   {
+    "step": "mcp batch 50 ok",
+    "status": 200,
+    "json": [
+     {
+      "jsonrpc": "2.0",
+      "id": 0,
+      "result": {}
+     },
+     {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {}
+     }
+    ]
+   },
+   {
+    "step": "mcp get no auth",
+    "status": 200,
+    "json": {
+     "name": "rustbase",
+     "version": "0.1.0",
+     "transport": "streamable-http",
+     "protocol": "2025-06-18",
+     "endpoint": "/mcp"
+    }
+   },
+   {
+    "step": "mcp tool unknown",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "unknown tool: nope_tool"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_projects",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "id": "<PID>",
+          "name": "<NAME>",
+          "slug": "<SLUG>",
+          "db_name": "rb_<SLUG>",
+          "status": "active",
+          "api_url": "<BASE>/p/<SLUG>",
+          "settings": {
+           "cors_origins": [
+            "https://app.example.com"
+           ],
+           "max_rows": 50,
+           "jwt_expiry_secs": 300,
+           "refresh_expiry_secs": 600,
+           "storage_max_bytes": 1000000,
+           "storage_quota_bytes": 500000,
+           "storage_max_objects": 50,
+           "realtime_enabled": true,
+           "signup_enabled": true,
+           "anon_role_enabled": false
+          },
+          "created_at": "<TS>",
+          "updated_at": "<TS>"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info slug",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<PID>",
+         "name": "<NAME>",
+         "slug": "<SLUG>",
+         "db_name": "rb_<SLUG>",
+         "status": "active",
+         "api_url": "<BASE>/p/<SLUG>",
+         "settings": {
+          "cors_origins": [
+           "https://app.example.com"
+          ],
+          "max_rows": 50,
+          "jwt_expiry_secs": 300,
+          "refresh_expiry_secs": 600,
+          "storage_max_bytes": 1000000,
+          "storage_quota_bytes": 500000,
+          "storage_max_objects": 50,
+          "realtime_enabled": true,
+          "signup_enabled": true,
+          "anon_role_enabled": false
+         },
+         "created_at": "<TS>",
+         "updated_at": "<TS>",
+         "connection": {
+          "project": "<SLUG>",
+          "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+          "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+          "storage_url": "<BASE>/p/<SLUG>/storage/v1",
+          "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+          "headers": {
+           "apikey": "<API_KEY>",
+           "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>"
+          },
+          "examples": {
+           "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+           "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+           "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+          }
+         }
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info id",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<PID>",
+         "name": "<NAME>",
+         "slug": "<SLUG>",
+         "db_name": "rb_<SLUG>",
+         "status": "active",
+         "api_url": "<BASE>/p/<SLUG>",
+         "settings": {
+          "cors_origins": [
+           "https://app.example.com"
+          ],
+          "max_rows": 50,
+          "jwt_expiry_secs": 300,
+          "refresh_expiry_secs": 600,
+          "storage_max_bytes": 1000000,
+          "storage_quota_bytes": 500000,
+          "storage_max_objects": 50,
+          "realtime_enabled": true,
+          "signup_enabled": true,
+          "anon_role_enabled": false
+         },
+         "created_at": "<TS>",
+         "updated_at": "<TS>",
+         "connection": {
+          "project": "<SLUG>",
+          "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+          "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+          "storage_url": "<BASE>/p/<SLUG>/storage/v1",
+          "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+          "headers": {
+           "apikey": "<API_KEY>",
+           "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>"
+          },
+          "examples": {
+           "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+           "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+           "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+          }
+         }
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info missing",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "project not found"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info no arg",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "project_id or project (slug) is required"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool connection_info",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "project": "<SLUG>",
+         "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+         "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+         "storage_url": "<BASE>/p/<SLUG>/storage/v1",
+         "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+         "headers": {
+          "apikey": "<API_KEY>",
+          "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>"
+         },
+         "examples": {
+          "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+          "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+          "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+         }
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_tables",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "name": "refresh_tokens",
+          "schema": "auth",
+          "columns": 6
+         },
+         {
+          "name": "users",
+          "schema": "auth",
+          "columns": 11
+         },
+         {
+          "name": "todos",
+          "schema": "public",
+          "columns": 6
+         },
+         {
+          "name": "migrations",
+          "schema": "rustbase",
+          "columns": 4
+         },
+         {
+          "name": "buckets",
+          "schema": "storage",
+          "columns": 4
+         },
+         {
+          "name": "objects",
+          "schema": "storage",
+          "columns": 9
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "name": "id",
+          "type": "bigint",
+          "nullable": "NO",
+          "position": 1,
+          "default_value": "nextval('todos_id_seq'::regclass)"
+         },
+         {
+          "name": "title",
+          "type": "text",
+          "nullable": "NO",
+          "position": 2,
+          "default_value": null
+         },
+         {
+          "name": "done",
+          "type": "boolean",
+          "nullable": "NO",
+          "position": 3,
+          "default_value": "false"
+         },
+         {
+          "name": "score",
+          "type": "integer",
+          "nullable": "YES",
+          "position": 4,
+          "default_value": null
+         },
+         {
+          "name": "meta",
+          "type": "jsonb",
+          "nullable": "YES",
+          "position": 5,
+          "default_value": null
+         },
+         {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": "NO",
+          "position": 6,
+          "default_value": "now()"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table short",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "name": "id",
+          "type": "bigint",
+          "nullable": "NO",
+          "position": 1,
+          "default_value": "nextval('todos_id_seq'::regclass)"
+         },
+         {
+          "name": "title",
+          "type": "text",
+          "nullable": "NO",
+          "position": 2,
+          "default_value": null
+         },
+         {
+          "name": "done",
+          "type": "boolean",
+          "nullable": "NO",
+          "position": 3,
+          "default_value": "false"
+         },
+         {
+          "name": "score",
+          "type": "integer",
+          "nullable": "YES",
+          "position": 4,
+          "default_value": null
+         },
+         {
+          "name": "meta",
+          "type": "jsonb",
+          "nullable": "YES",
+          "position": 5,
+          "default_value": null
+         },
+         {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": "NO",
+          "position": 6,
+          "default_value": "now()"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table bad",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "invalid identifier: bad-name"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table missing",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "table is required"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql read",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "rows": [
+          {
+           "n": 10
+          }
+         ],
+         "row_count": 1,
+         "truncated": false,
+         "duration_ms": "<MS>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql write rejected",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "read_only is true but the statement is not a read query"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql write",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "rows": [],
+         "row_count": 1,
+         "duration_ms": "<MS>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql select after",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "rows": [
+          {
+           "score": 7,
+           "title": "mcp row"
+          }
+         ],
+         "row_count": 1,
+         "truncated": false,
+         "duration_ms": "<MS>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql blocked",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "statement uses a blocked feature: pg_read_file"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql missing",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "sql is required"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_migrations",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "id": "<UUID>",
+          "name": "init",
+          "checksum": "7b9c43aea856f2e3ca3d03db6b54bef4d1f8f4b722f6bf2e99079636697b4046",
+          "applied_at": "<TS>"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool apply_migration",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<UUID>",
+         "name": "mcp_mig",
+         "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+         "applied_at": "<TS>",
+         "history_mirror": true
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool apply_migration idem",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<UUID>",
+         "name": "mcp_mig",
+         "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+         "applied_at": "<TS>",
+         "already_applied": true
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_migrations after",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "id": "<UUID>",
+          "name": "init",
+          "checksum": "7b9c43aea856f2e3ca3d03db6b54bef4d1f8f4b722f6bf2e99079636697b4046",
+          "applied_at": "<TS>"
+         },
+         {
+          "id": "<UUID>",
+          "name": "mcp_mig",
+          "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+          "applied_at": "<TS>"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_api_key",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<UUID>",
+         "name": "mcp key",
+         "role": "service",
+         "key_id": "<MCPKID>",
+         "key": "<MCPKEY>",
+         "created_at": "<TS>",
+         "warning": "store this key now; it will not be shown again"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_api_keys",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "name": "mcp key",
+          "key_id": "<MCPKID>",
+          "role": "service",
+          "last_used_at": null,
+          "created_at": "<TS>"
+         },
+         {
+          "name": "anon",
+          "key_id": "<ANONKID>",
+          "role": "anon",
+          "last_used_at": "<TS>",
+          "created_at": "<TS>"
+         },
+         {
+          "name": "svc",
+          "key_id": "<SVCKID>",
+          "role": "service",
+          "last_used_at": "<TS>",
+          "created_at": "<TS>"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_buckets",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "id": "adminbucket",
+          "name": "adminbucket",
+          "public": true,
+          "created_at": "<TS>"
+         },
+         {
+          "id": "privbucket",
+          "name": "privbucket",
+          "public": false,
+          "created_at": "<TS>"
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_bucket",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "mcpbucket",
+         "name": "mcpbucket",
+         "public": false
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_bucket dup",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "bucket mcpbucket already exists"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_users",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "id": "<UUID>",
+          "email": "cmp1@example.com",
+          "created_at": "<TS>",
+          "app_metadata": {},
+          "user_metadata": {
+           "n": 2,
+           "tier": "pro"
+          },
+          "last_sign_in_at": "<TS>"
+         },
+         {
+          "id": "<UUID>",
+          "email": "adminmade@example.com",
+          "created_at": "<TS>",
+          "app_metadata": {},
+          "user_metadata": {
+           "tier": "pro"
+          },
+          "last_sign_in_at": null
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<UUID>",
+         "email": "mcpuser@example.com",
+         "raw_app_meta_data": {},
+         "raw_user_meta_data": {
+          "via": "mcp"
+         }
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user dup",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "email already registered"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user weak",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "password must be at least 8 characters"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool enable_realtime",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "table": "public.mcp_things",
+         "realtime": true,
+         "channel": "rustbase_<SLUG>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool enable_realtime missing",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "table public.nope not found"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool get_audit_log project",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "realtime.enable",
+          "project_id": "<PID>",
+          "detail": "public.mcp_things",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "user.create",
+          "project_id": "<PID>",
+          "detail": "mcpuser@example.com",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "api_key.create",
+          "project_id": "<PID>",
+          "detail": "mcp key",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "migration.apply",
+          "project_id": "<PID>",
+          "detail": "mcp_mig",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "sql.read",
+          "project_id": "<PID>",
+          "detail": "SELECT title, score FROM todos WHERE title = ''",
+          "ip": null
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool get_audit_log scope",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": [
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "realtime.enable",
+          "project_id": "<PID>",
+          "detail": "public.mcp_things",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "user.create",
+          "project_id": "<PID>",
+          "detail": "mcpuser@example.com",
+          "ip": null
+         },
+         {
+          "at": "<TS>",
+          "actor": "mcp",
+          "action": "api_key.create",
+          "project_id": "<PID>",
+          "detail": "mcp key",
+          "ip": null
+         }
+        ]
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp rls sql",
+    "status": 200,
+    "json": {
+     "rows": [],
+     "row_count": 0,
+     "duration_ms": "<MS>"
+    }
+   },
+   {
+    "step": "mcp rls enable",
+    "status": 200,
+    "json": {
+     "rows": [],
+     "row_count": 0,
+     "duration_ms": "<MS>"
+    }
+   },
+   {
+    "step": "mcp rls realtime",
+    "status": 200,
+    "json": {
+     "table": "public.rls_docs",
+     "realtime": true,
+     "channel": "rustbase_<SLUG>"
+    }
+   },
+   {
+    "step": "mcp tool create_project",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "id": "<MCPPID>",
+         "name": "<MCPNAME>",
+         "slug": "<MCPSLUG>",
+         "db_name": "rb_<MCPSLUG>",
+         "status": "active",
+         "api_url": "<BASE>/p/<MCPSLUG>",
+         "settings": {
+          "cors_origins": [],
+          "max_rows": 1000,
+          "jwt_expiry_secs": 3600,
+          "refresh_expiry_secs": 2592000,
+          "storage_max_bytes": 26214400,
+          "storage_quota_bytes": 1073741824,
+          "storage_max_objects": 100000,
+          "realtime_enabled": true,
+          "signup_enabled": true,
+          "anon_role_enabled": false
+         },
+         "created_at": "<TS>",
+         "updated_at": "<TS>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project confirm",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": {
+         "deleted": "<MCPPID>",
+         "slug": "<MCPSLUG>"
+        }
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project again",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "project not found"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project no confirm real",
+    "status": 200,
+    "json": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "content": [
+       {
+        "type": "text",
+        "text": "delete_project requires confirm: true"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "ws no apikey",
+    "status": 401,
+    "raw": "{\"error\":{\"code\":\"unauthorized\",\"message\":\"missing apikey or Authorization header\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "84"
+    }
+   },
+   {
+    "step": "ws bad apikey",
+    "status": 401,
+    "raw": "{\"error\":{\"code\":\"unauthorized\",\"message\":\"invalid api key format\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "68"
+    }
+   },
+   {
+    "step": "ws missing project",
+    "status": 404,
+    "raw": "{\"error\":{\"code\":\"not_found\",\"message\":\"project nope-nope not found\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "70"
+    }
+   },
+   {
+    "step": "ws origin denied",
+    "status": 403,
+    "raw": "{\"error\":{\"code\":\"forbidden\",\"message\":\"origin not allowed\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "61"
+    }
+   },
+   {
+    "step": "ws origin allowed",
+    "status": 101
+   },
+   {
+    "step": "ws service connect",
+    "status": 101
+   },
+   {
+    "step": "ws connected msg",
+    "ws": {
+     "type": "connected",
+     "project": "<SLUG>"
+    }
+   },
+   {
+    "step": "ws pong",
+    "ws": {
+     "type": "pong"
+    }
+   },
+   {
+    "step": "ws ping frame",
+    "op": 10,
+    "data": "hi"
+   },
+   {
+    "step": "ws subscribed short",
+    "ws": {
+     "type": "subscribed",
+     "table": "public.todos"
+    }
+   },
+   {
+    "step": "ws subscribed again",
+    "ws": {
+     "type": "subscribed",
+     "table": "public.todos"
+    }
+   },
+   {
+    "step": "ws subscribe no table",
+    "ws": {
+     "type": "error",
+     "message": "missing table"
+    }
+   },
+   {
+    "step": "ws subscribe unknown table",
+    "ws": {
+     "type": "error",
+     "message": "error returned from database: relation \"public.nope\" does not exist"
+    }
+   },
+   {
+    "step": "ws subscribe bad ident",
+    "ws": {
+     "type": "error",
+     "message": "invalid identifier: bad-name"
+    }
+   },
+   {
+    "step": "ws subscribe rls as service",
+    "ws": {
+     "type": "subscribed",
+     "table": "public.rls_docs"
+    }
+   },
+   {
+    "step": "ws invalid json",
+    "ws": {
+     "type": "error",
+     "message": "invalid json"
+    }
+   },
+   {
+    "step": "ws unknown type",
+    "ws": {
+     "type": "error",
+     "message": "unknown message type: nope"
+    }
+   },
+   {
+    "step": "ws missing type",
+    "ws": {
+     "type": "error",
+     "message": "missing type"
+    }
+   },
+   {
+    "step": "ws unsubscribed rls",
+    "ws": {
+     "type": "unsubscribed",
+     "table": "public.rls_docs"
+    }
+   },
+   {
+    "step": "ws insert row",
+    "status": 201,
+    "json": [
+     {
+      "id": 13,
+      "done": false,
+      "meta": null,
+      "score": 3,
+      "title": "ws row",
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "ws change event",
+    "ws": {
+     "type": "change",
+     "table": "public.todos",
+     "op": "INSERT",
+     "record": {
+      "id": 13,
+      "done": false,
+      "meta": null,
+      "score": 3,
+      "title": "ws row",
+      "created_at": "<TS>"
+     },
+     "old_record": null,
+     "at": "<TS>"
+    }
+   },
+   {
+    "step": "ws unsubscribed todos",
+    "ws": {
+     "type": "unsubscribed",
+     "table": "public.todos"
+    }
+   },
+   {
+    "step": "ws insert row 2",
+    "status": 201,
+    "json": [
+     {
+      "id": 14,
+      "done": false,
+      "meta": null,
+      "score": 4,
+      "title": "ws row 2",
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "ws no event after unsubscribe",
+    "op": "timeout",
+    "data": ""
+   },
+   {
+    "step": "ws anon connect",
+    "status": 101
+   },
+   {
+    "step": "ws anon connected msg",
+    "ws": {
+     "type": "connected",
+     "project": "<SLUG>"
+    }
+   },
+   {
+    "step": "ws anon subscribe denied",
+    "ws": {
+     "type": "error",
+     "message": "permission denied for table public.todos"
+    }
+   },
+   {
+    "step": "ws user connect",
+    "status": 101
+   },
+   {
+    "step": "ws user connected msg",
+    "ws": {
+     "type": "connected",
+     "project": "<SLUG>"
+    }
+   },
+   {
+    "step": "ws user rls denied",
+    "ws": {
+     "type": "error",
+     "message": "realtime does not enforce row-level security on this table; use a service key"
+    }
+   },
+   {
+    "step": "ws user subscribed todos",
+    "ws": {
+     "type": "subscribed",
+     "table": "public.todos"
+    }
+   },
+   {
+    "step": "create nort project",
+    "status": 201,
+    "json": {
+     "id": "<NORTPID>",
+     "name": "<NORTNAME>",
+     "slug": "<NORTSLUG>",
+     "db_name": "rb_<NORTSLUG>",
+     "status": "active",
+     "api_url": "<BASE>/p/<NORTSLUG>",
+     "settings": {
+      "cors_origins": [],
+      "max_rows": 1000,
+      "jwt_expiry_secs": 3600,
+      "refresh_expiry_secs": 2592000,
+      "storage_max_bytes": 26214400,
+      "storage_quota_bytes": 1073741824,
+      "storage_max_objects": 100000,
+      "realtime_enabled": true,
+      "signup_enabled": true,
+      "anon_role_enabled": false
+     },
+     "created_at": "<TS>",
+     "updated_at": "<TS>"
+    }
+   },
+   {
+    "step": "nort create key",
+    "status": 201,
+    "json": {
+     "id": "<UUID>",
+     "name": "svc",
+     "role": "service",
+     "key_id": "<NORTKID>",
+     "key": "<NORTKEY>",
+     "created_at": "<TS>",
+     "warning": "store this key now; it will not be shown again"
+    }
+   },
+   {
+    "step": "ws realtime disabled",
+    "status": 403,
+    "raw": "{\"error\":{\"code\":\"forbidden\",\"message\":\"realtime is disabled for this project\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "80"
+    }
+   },
+   {
+    "step": "nort delete project",
+    "status": 204
+   },
+   {
+    "step": "audit after mcp",
+    "status": 200,
+    "json": [
+     {
+      "id": 32,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "realtime.enable",
+      "project_id": "<PID>",
+      "detail": "public.rls_docs",
+      "ip": "<IP>"
+     },
+     {
+      "id": 31,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.write",
+      "project_id": "<PID>",
+      "detail": "ALTER TABLE rls_docs ENABLE ROW LEVEL SECURITY",
+      "ip": "<IP>"
+     },
+     {
+      "id": 30,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.write",
+      "project_id": "<PID>",
+      "detail": "CREATE TABLE rls_docs (id bigserial primary key, body text, owner text)",
+      "ip": "<IP>"
+     },
+     {
+      "id": 29,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "realtime.enable",
+      "project_id": "<PID>",
+      "detail": "public.mcp_things",
+      "ip": null
+     },
+     {
+      "id": 28,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "user.create",
+      "project_id": "<PID>",
+      "detail": "mcpuser@example.com",
+      "ip": null
+     },
+     {
+      "id": 27,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "api_key.create",
+      "project_id": "<PID>",
+      "detail": "mcp key",
+      "ip": null
+     },
+     {
+      "id": 26,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "migration.apply",
+      "project_id": "<PID>",
+      "detail": "mcp_mig",
+      "ip": null
+     },
+     {
+      "id": 25,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "sql.read",
+      "project_id": "<PID>",
+      "detail": "SELECT title, score FROM todos WHERE title = ''",
+      "ip": null
+     },
+     {
+      "id": 24,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "sql.write",
+      "project_id": "<PID>",
+      "detail": "INSERT INTO todos(title, score) VALUES ('', 7)",
+      "ip": null
+     },
+     {
+      "id": 23,
+      "at": "<TS>",
+      "actor": "mcp",
+      "action": "sql.read",
+      "project_id": "<PID>",
+      "detail": "SELECT count(*)::int AS n FROM todos",
+      "ip": null
+     },
+     {
+      "id": 22,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "storage.delete_bucket",
+      "project_id": "<PID>",
+      "detail": "adminb2",
+      "ip": null
+     },
+     {
+      "id": 21,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "storage.create_bucket",
+      "project_id": "<PID>",
+      "detail": "adminb2",
+      "ip": "<IP>"
+     },
+     {
+      "id": 20,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "storage.create_bucket",
+      "project_id": "<PID>",
+      "detail": "privbucket",
+      "ip": null
+     },
+     {
+      "id": 19,
+      "at": "<TS>",
+      "actor": "auth",
+      "action": "auth.signin_failed",
+      "project_id": "<PID>",
+      "detail": "cmp1@example.com",
+      "ip": null
+     },
+     {
+      "id": 18,
+      "at": "<TS>",
+      "actor": "auth",
+      "action": "auth.signin_failed",
+      "project_id": "<PID>",
+      "detail": "cmp1@example.com",
+      "ip": null
+     },
+     {
+      "id": 17,
+      "at": "<TS>",
+      "actor": "auth",
+      "action": "signup",
+      "project_id": "<PID>",
+      "detail": "cmp1@example.com",
+      "ip": null
+     },
+     {
+      "id": 14,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "realtime.enable",
+      "project_id": "<PID>",
+      "detail": "public.todos",
+      "ip": "<IP>"
+     },
+     {
+      "id": 13,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "storage.create_bucket",
+      "project_id": "<PID>",
+      "detail": "adminbucket",
+      "ip": "<IP>"
+     },
+     {
+      "id": 12,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "user.create",
+      "project_id": "<PID>",
+      "detail": "adminmade@example.com",
+      "ip": "<IP>"
+     },
+     {
+      "id": 11,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "api_key.delete",
+      "project_id": "<PID>",
+      "detail": "<HEX12>",
+      "ip": "<IP>"
+     },
+     {
+      "id": 10,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "api_key.create",
+      "project_id": "<PID>",
+      "detail": "tempkey",
+      "ip": "<IP>"
+     },
+     {
+      "id": 9,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "api_key.create",
+      "project_id": "<PID>",
+      "detail": "anon",
+      "ip": "<IP>"
+     },
+     {
+      "id": 8,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "api_key.create",
+      "project_id": "<PID>",
+      "detail": "svc",
+      "ip": "<IP>"
+     },
+     {
+      "id": 7,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.read",
+      "project_id": "<PID>",
+      "detail": "SELECT n FROM generate_series(1, 5100) n",
+      "ip": "<IP>"
+     },
+     {
+      "id": 6,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.read",
+      "project_id": "<PID>",
+      "detail": "SELECT 1 AS one;",
+      "ip": "<IP>"
+     },
+     {
+      "id": 5,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.write",
+      "project_id": "<PID>",
+      "detail": "INSERT INTO todos(title,score) VALUES ('', 5)",
+      "ip": "<IP>"
+     },
+     {
+      "id": 4,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "sql.read",
+      "project_id": "<PID>",
+      "detail": "SELECT count(*)::int AS n FROM todos",
+      "ip": "<IP>"
+     },
+     {
+      "id": 3,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "migration.apply",
+      "project_id": "<PID>",
+      "detail": "init",
+      "ip": "<IP>"
+     },
+     {
+      "id": 2,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "project.settings",
+      "project_id": "<PID>",
+      "detail": "{\"cors_origins\":[\"https://app.example.com\"],\"max_rows\":50,\"jwt_expiry_secs\":300,\"refresh_expiry_secs\":600,\"storage_max_bytes\":1000000,\"storage_quota_bytes\":500000,\"storage_max_objects\":50,\"realtime_enabled\":true,\"signup_enabled\":true,\"anon_role_enabled\":false}",
+      "ip": "<IP>"
+     },
+     {
+      "id": 1,
+      "at": "<TS>",
+      "actor": "admin",
+      "action": "project.create",
+      "project_id": "<PID>",
+      "detail": "<SLUG>",
+      "ip": "<IP>"
+     }
+    ]
+   }
+  ],
+  "rust": [
+   {
+    "step": "mcp no auth",
+    "status": 401,
+    "json": {
+     "error": "missing bearer token"
+    },
+    "headers": {
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "mcp bad auth",
+    "status": 401,
+    "json": {
+     "error": "invalid bearer token"
+    },
+    "headers": {
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "mcp bad json",
+    "status": 400,
+    "raw": "Failed to parse the request body as JSON: key must be a string at line 1 column 2",
+    "headers": {
+     "content-type": "text/plain; charset=utf-8"
+    }
+   },
+   {
+    "step": "mcp initialize",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "capabilities": {
+       "tools": {
+        "listChanged": false
+       }
+      },
+      "instructions": "RustBase administra proyectos PostgreSQL. Usa list_projects, create_project, apply_migration y create_api_key para levantar un backend completo.",
+      "protocolVersion": "2025-06-18",
+      "serverInfo": {
+       "name": "rustbase",
+       "version": "0.1.0"
+      }
+     }
+    }
+   },
+   {
+    "step": "mcp notification initialized",
+    "status": 204
+   },
+   {
+    "step": "mcp ping",
+    "status": 200,
+    "json": {
+     "id": "p1",
+     "jsonrpc": "2.0",
+     "result": {}
+    }
+   },
+   {
+    "step": "mcp no id",
+    "status": 204
+   },
+   {
+    "step": "mcp missing method",
+    "status": 200,
+    "json": {
+     "error": {
+      "code": -32600,
+      "message": "invalid request: missing method"
+     },
+     "id": 2,
+     "jsonrpc": "2.0"
+    }
+   },
+   {
+    "step": "mcp unknown method",
+    "status": 200,
+    "json": {
+     "error": {
+      "code": -32601,
+      "message": "method not found: resources/list"
+     },
+     "id": 3,
+     "jsonrpc": "2.0"
+    }
+   },
+   {
+    "step": "mcp tools list",
+    "status": 200,
+    "json": {
+     "id": 4,
+     "jsonrpc": "2.0",
+     "result": {
+      "tools": [
+       {
+        "description": "Lista todos los proyectos con su estado y URLs.",
+        "inputSchema": {
+         "properties": {},
+         "type": "object"
+        },
+        "name": "list_projects"
+       },
+       {
+        "description": "Crea un proyecto PostgreSQL nuevo (modo provision) o conecta uno existente (modo external).",
+        "inputSchema": {
+         "properties": {
+          "dsn": {
+           "description": "DSN requerido si mode=external",
+           "type": "string"
+          },
+          "mode": {
+           "default": "provision",
+           "enum": [
+            "provision",
+            "external"
+           ],
+           "type": "string"
+          },
+          "name": {
+           "description": "Nombre visible, por ejemplo Acme",
+           "type": "string"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "name": "create_project"
+       },
+       {
+        "description": "Borra un proyecto. Requiere confirm=true. Si es gestionado, borra la base y los roles.",
+        "inputSchema": {
+         "properties": {
+          "confirm": {
+           "const": true,
+           "type": "boolean"
+          },
+          "project": {
+           "description": "Slug del proyecto",
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "confirm"
+         ],
+         "type": "object"
+        },
+        "name": "delete_project"
+       },
+       {
+        "description": "Detalle del proyecto, URLs y ejemplos de conexión.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "project_info"
+       },
+       {
+        "description": "Lista las tablas del proyecto con su cantidad de columnas.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "list_tables"
+       },
+       {
+        "description": "Muestra columnas, tipos y defaults de una tabla.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "table": {
+           "description": "tabla o schema.tabla",
+           "type": "string"
+          }
+         },
+         "required": [
+          "table"
+         ],
+         "type": "object"
+        },
+        "name": "describe_table"
+       },
+       {
+        "description": "Ejecuta SQL. Por defecto es read_only. Para escribir hay que pasar read_only=false explícito.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "read_only": {
+           "default": true,
+           "type": "boolean"
+          },
+          "sql": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sql"
+         ],
+         "type": "object"
+        },
+        "name": "run_sql"
+       },
+       {
+        "description": "Aplica SQL versionado y lo registra en el historial del proyecto.",
+        "inputSchema": {
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "sql": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "name",
+          "sql"
+         ],
+         "type": "object"
+        },
+        "name": "apply_migration"
+       },
+       {
+        "description": "Historial de migraciones aplicadas.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "list_migrations"
+       },
+       {
+        "description": "Emite una API key. El secreto se devuelve una sola vez.",
+        "inputSchema": {
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "role": {
+           "default": "service",
+           "enum": [
+            "anon",
+            "authenticated",
+            "service"
+           ],
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "create_api_key"
+       },
+       {
+        "description": "Lista API keys sin revelar secretos.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "list_api_keys"
+       },
+       {
+        "description": "Crea un bucket de storage.",
+        "inputSchema": {
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "public": {
+           "default": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "name": "create_bucket"
+       },
+       {
+        "description": "Lista los buckets del proyecto.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "list_buckets"
+       },
+       {
+        "description": "Crea un usuario de auth con email y contraseña.",
+        "inputSchema": {
+         "properties": {
+          "data": {
+           "type": "object"
+          },
+          "email": {
+           "type": "string"
+          },
+          "password": {
+           "type": "string"
+          },
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "email",
+          "password"
+         ],
+         "type": "object"
+        },
+        "name": "create_user"
+       },
+       {
+        "description": "Lista usuarios de auth.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "list_users"
+       },
+       {
+        "description": "Instala el trigger de realtime en una tabla.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          },
+          "table": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "table"
+         ],
+         "type": "object"
+        },
+        "name": "enable_realtime"
+       },
+       {
+        "description": "Últimas acciones registradas.",
+        "inputSchema": {
+         "properties": {
+          "limit": {
+           "default": 50,
+           "type": "integer"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "get_audit_log"
+       },
+       {
+        "description": "URLs y ejemplos de cliente para el proyecto.",
+        "inputSchema": {
+         "properties": {
+          "project": {
+           "type": "string"
+          },
+          "project_id": {
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "name": "connection_info"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "step": "mcp batch mixed",
+    "status": 200,
+    "json": [
+     {
+      "id": 10,
+      "jsonrpc": "2.0",
+      "result": {}
+     },
+     {
+      "id": 11,
+      "jsonrpc": "2.0",
+      "result": {
+       "content": [
+        {
+         "text": [
+          {
+           "api_url": "<BASE>/p/<SLUG>",
+           "created_at": "<TS>",
+           "db_name": "rb_<SLUG>",
+           "id": "<PID>",
+           "name": "<NAME>",
+           "settings": {
+            "anon_role_enabled": false,
+            "cors_origins": [
+             "https://app.example.com"
+            ],
+            "jwt_expiry_secs": 300,
+            "max_rows": 50,
+            "realtime_enabled": true,
+            "refresh_expiry_secs": 600,
+            "signup_enabled": true,
+            "storage_max_bytes": 1000000,
+            "storage_max_objects": 50,
+            "storage_quota_bytes": 500000
+           },
+           "slug": "<SLUG>",
+           "status": "active",
+           "updated_at": "<TS>"
+          }
+         ],
+         "type": "text"
+        }
+       ],
+       "isError": false
+      }
+     }
+    ]
+   },
+   {
+    "step": "mcp batch notif only",
+    "status": 204
+   },
+   {
+    "step": "mcp batch too large",
+    "status": 400,
+    "json": {
+     "error": "batch too large; maximum 50 requests"
+    }
+   },
+   {
+    "step": "mcp batch 50 ok",
+    "status": 200,
+    "json": [
+     {
+      "id": 0,
+      "jsonrpc": "2.0",
+      "result": {}
+     },
+     {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {}
+     }
+    ]
+   },
+   {
+    "step": "mcp get no auth",
+    "status": 200,
+    "json": {
+     "endpoint": "/mcp",
+     "name": "rustbase",
+     "protocol": "2025-06-18",
+     "transport": "streamable-http",
+     "version": "0.1.0"
+    }
+   },
+   {
+    "step": "mcp tool unknown",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "unknown tool: nope_tool",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_projects",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "api_url": "<BASE>/p/<SLUG>",
+          "created_at": "<TS>",
+          "db_name": "rb_<SLUG>",
+          "id": "<PID>",
+          "name": "<NAME>",
+          "settings": {
+           "anon_role_enabled": false,
+           "cors_origins": [
+            "https://app.example.com"
+           ],
+           "jwt_expiry_secs": 300,
+           "max_rows": 50,
+           "realtime_enabled": true,
+           "refresh_expiry_secs": 600,
+           "signup_enabled": true,
+           "storage_max_bytes": 1000000,
+           "storage_max_objects": 50,
+           "storage_quota_bytes": 500000
+          },
+          "slug": "<SLUG>",
+          "status": "active",
+          "updated_at": "<TS>"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info slug",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "api_url": "<BASE>/p/<SLUG>",
+         "connection": {
+          "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+          "examples": {
+           "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+           "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+           "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+          },
+          "headers": {
+           "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>",
+           "apikey": "<API_KEY>"
+          },
+          "project": "<SLUG>",
+          "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+          "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+          "storage_url": "<BASE>/p/<SLUG>/storage/v1"
+         },
+         "created_at": "<TS>",
+         "db_name": "rb_<SLUG>",
+         "id": "<PID>",
+         "name": "<NAME>",
+         "settings": {
+          "anon_role_enabled": false,
+          "cors_origins": [
+           "https://app.example.com"
+          ],
+          "jwt_expiry_secs": 300,
+          "max_rows": 50,
+          "realtime_enabled": true,
+          "refresh_expiry_secs": 600,
+          "signup_enabled": true,
+          "storage_max_bytes": 1000000,
+          "storage_max_objects": 50,
+          "storage_quota_bytes": 500000
+         },
+         "slug": "<SLUG>",
+         "status": "active",
+         "updated_at": "<TS>"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info id",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "api_url": "<BASE>/p/<SLUG>",
+         "connection": {
+          "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+          "examples": {
+           "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+           "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+           "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+          },
+          "headers": {
+           "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>",
+           "apikey": "<API_KEY>"
+          },
+          "project": "<SLUG>",
+          "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+          "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+          "storage_url": "<BASE>/p/<SLUG>/storage/v1"
+         },
+         "created_at": "<TS>",
+         "db_name": "rb_<SLUG>",
+         "id": "<PID>",
+         "name": "<NAME>",
+         "settings": {
+          "anon_role_enabled": false,
+          "cors_origins": [
+           "https://app.example.com"
+          ],
+          "jwt_expiry_secs": 300,
+          "max_rows": 50,
+          "realtime_enabled": true,
+          "refresh_expiry_secs": 600,
+          "signup_enabled": true,
+          "storage_max_bytes": 1000000,
+          "storage_max_objects": 50,
+          "storage_quota_bytes": 500000
+         },
+         "slug": "<SLUG>",
+         "status": "active",
+         "updated_at": "<TS>"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info missing",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "project not found",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool project_info no arg",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "project_id or project (slug) is required",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool connection_info",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "auth_url": "<BASE>/p/<SLUG>/auth/v1",
+         "examples": {
+          "insert": "curl -X POST '<BASE>/p/<SLUG>/rest/v1/todos' -H 'apikey: <API_KEY>' -H 'Content-Type: application/json' -d '{\"title\":\"hola\"}'",
+          "list": "curl '<BASE>/p/<SLUG>/rest/v1/todos?limit=10' -H 'apikey: <API_KEY>'",
+          "signup": "curl -X POST '<BASE>/p/<SLUG>/auth/v1/signup' -H 'Content-Type: application/json' -d '{\"email\":\"a@b.c\",\"password\":\"secreto123\"}'"
+         },
+         "headers": {
+          "Authorization": "Bearer <ACCESS_TOKEN o API_KEY>",
+          "apikey": "<API_KEY>"
+         },
+         "project": "<SLUG>",
+         "realtime_url": "<BASE>/p/<SLUG>/realtime/v1/websocket",
+         "rest_url": "<BASE>/p/<SLUG>/rest/v1",
+         "storage_url": "<BASE>/p/<SLUG>/storage/v1"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_tables",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "columns": 6,
+          "name": "refresh_tokens",
+          "schema": "auth"
+         },
+         {
+          "columns": 11,
+          "name": "users",
+          "schema": "auth"
+         },
+         {
+          "columns": 6,
+          "name": "todos",
+          "schema": "public"
+         },
+         {
+          "columns": 4,
+          "name": "migrations",
+          "schema": "rustbase"
+         },
+         {
+          "columns": 4,
+          "name": "buckets",
+          "schema": "storage"
+         },
+         {
+          "columns": 9,
+          "name": "objects",
+          "schema": "storage"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "default_value": "nextval('todos_id_seq'::regclass)",
+          "name": "id",
+          "nullable": "NO",
+          "position": 1,
+          "type": "bigint"
+         },
+         {
+          "default_value": null,
+          "name": "title",
+          "nullable": "NO",
+          "position": 2,
+          "type": "text"
+         },
+         {
+          "default_value": "false",
+          "name": "done",
+          "nullable": "NO",
+          "position": 3,
+          "type": "boolean"
+         },
+         {
+          "default_value": null,
+          "name": "score",
+          "nullable": "YES",
+          "position": 4,
+          "type": "integer"
+         },
+         {
+          "default_value": null,
+          "name": "meta",
+          "nullable": "YES",
+          "position": 5,
+          "type": "jsonb"
+         },
+         {
+          "default_value": "now()",
+          "name": "created_at",
+          "nullable": "NO",
+          "position": 6,
+          "type": "timestamp with time zone"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table short",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "default_value": "nextval('todos_id_seq'::regclass)",
+          "name": "id",
+          "nullable": "NO",
+          "position": 1,
+          "type": "bigint"
+         },
+         {
+          "default_value": null,
+          "name": "title",
+          "nullable": "NO",
+          "position": 2,
+          "type": "text"
+         },
+         {
+          "default_value": "false",
+          "name": "done",
+          "nullable": "NO",
+          "position": 3,
+          "type": "boolean"
+         },
+         {
+          "default_value": null,
+          "name": "score",
+          "nullable": "YES",
+          "position": 4,
+          "type": "integer"
+         },
+         {
+          "default_value": null,
+          "name": "meta",
+          "nullable": "YES",
+          "position": 5,
+          "type": "jsonb"
+         },
+         {
+          "default_value": "now()",
+          "name": "created_at",
+          "nullable": "NO",
+          "position": 6,
+          "type": "timestamp with time zone"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table bad",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "invalid identifier: bad-name",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool describe_table missing",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "table is required",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql read",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "duration_ms": "<MS>",
+         "row_count": 1,
+         "rows": [
+          {
+           "n": 10
+          }
+         ],
+         "truncated": false
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql write rejected",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "read_only is true but the statement is not a read query",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql write",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "duration_ms": "<MS>",
+         "row_count": 1,
+         "rows": []
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql select after",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "duration_ms": "<MS>",
+         "row_count": 1,
+         "rows": [
+          {
+           "score": 7,
+           "title": "mcp row"
+          }
+         ],
+         "truncated": false
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql blocked",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "statement uses a blocked feature: pg_read_file",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool run_sql missing",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "sql is required",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_migrations",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "applied_at": "<TS>",
+          "checksum": "7b9c43aea856f2e3ca3d03db6b54bef4d1f8f4b722f6bf2e99079636697b4046",
+          "id": "<UUID>",
+          "name": "init"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool apply_migration",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "applied_at": "<TS>",
+         "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+         "history_mirror": true,
+         "id": "<UUID>",
+         "name": "mcp_mig"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool apply_migration idem",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "already_applied": true,
+         "applied_at": "<TS>",
+         "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+         "id": "<UUID>",
+         "name": "mcp_mig"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_migrations after",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "applied_at": "<TS>",
+          "checksum": "7b9c43aea856f2e3ca3d03db6b54bef4d1f8f4b722f6bf2e99079636697b4046",
+          "id": "<UUID>",
+          "name": "init"
+         },
+         {
+          "applied_at": "<TS>",
+          "checksum": "88d9ab622e5695b0b9e07fa9e6e073a98bf9ecbe50dcc0d44abc0e087160cebd",
+          "id": "<UUID>",
+          "name": "mcp_mig"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_api_key",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "created_at": "<TS>",
+         "id": "<UUID>",
+         "key": "<MCPKEY>",
+         "key_id": "<MCPKID>",
+         "name": "mcp key",
+         "role": "service",
+         "warning": "store this key now; it will not be shown again"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_api_keys",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "created_at": "<TS>",
+          "key_id": "<MCPKID>",
+          "last_used_at": null,
+          "name": "mcp key",
+          "role": "service"
+         },
+         {
+          "created_at": "<TS>",
+          "key_id": "<ANONKID>",
+          "last_used_at": "<TS>",
+          "name": "anon",
+          "role": "anon"
+         },
+         {
+          "created_at": "<TS>",
+          "key_id": "<SVCKID>",
+          "last_used_at": "<TS>",
+          "name": "svc",
+          "role": "service"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_buckets",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "created_at": "<TS>",
+          "id": "adminbucket",
+          "name": "adminbucket",
+          "public": true
+         },
+         {
+          "created_at": "<TS>",
+          "id": "privbucket",
+          "name": "privbucket",
+          "public": false
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_bucket",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "id": "mcpbucket",
+         "name": "mcpbucket",
+         "public": false
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_bucket dup",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "bucket mcpbucket already exists",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool list_users",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "app_metadata": {},
+          "created_at": "<TS>",
+          "email": "cmp1@example.com",
+          "id": "<UUID>",
+          "last_sign_in_at": "<TS>",
+          "user_metadata": {
+           "n": 2,
+           "tier": "pro"
+          }
+         },
+         {
+          "app_metadata": {},
+          "created_at": "<TS>",
+          "email": "adminmade@example.com",
+          "id": "<UUID>",
+          "last_sign_in_at": null,
+          "user_metadata": {
+           "tier": "pro"
+          }
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "email": "mcpuser@example.com",
+         "id": "<UUID>",
+         "raw_app_meta_data": {},
+         "raw_user_meta_data": {
+          "via": "mcp"
+         }
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user dup",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "email already registered",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool create_user weak",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "password must be at least 8 characters",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool enable_realtime",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "channel": "rustbase_<SLUG>",
+         "realtime": true,
+         "table": "public.mcp_things"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool enable_realtime missing",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "table public.nope not found",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool get_audit_log project",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "action": "realtime.enable",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "public.mcp_things",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "user.create",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "mcpuser@example.com",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "api_key.create",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "mcp key",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "migration.apply",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "mcp_mig",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "sql.read",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "SELECT title, score FROM todos WHERE title = ''",
+          "ip": null,
+          "project_id": "<PID>"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool get_audit_log scope",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": [
+         {
+          "action": "realtime.enable",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "public.mcp_things",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "user.create",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "mcpuser@example.com",
+          "ip": null,
+          "project_id": "<PID>"
+         },
+         {
+          "action": "api_key.create",
+          "actor": "mcp",
+          "at": "<TS>",
+          "detail": "mcp key",
+          "ip": null,
+          "project_id": "<PID>"
+         }
+        ],
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp rls sql",
+    "status": 200,
+    "json": {
+     "duration_ms": "<MS>",
+     "row_count": 0,
+     "rows": []
+    }
+   },
+   {
+    "step": "mcp rls enable",
+    "status": 200,
+    "json": {
+     "duration_ms": "<MS>",
+     "row_count": 0,
+     "rows": []
+    }
+   },
+   {
+    "step": "mcp rls realtime",
+    "status": 200,
+    "json": {
+     "channel": "rustbase_<SLUG>",
+     "realtime": true,
+     "table": "public.rls_docs"
+    }
+   },
+   {
+    "step": "mcp tool create_project",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "api_url": "<BASE>/p/<MCPSLUG>",
+         "created_at": "<TS>",
+         "db_name": "rb_<MCPSLUG>",
+         "id": "<MCPPID>",
+         "name": "<MCPNAME>",
+         "settings": {
+          "anon_role_enabled": false,
+          "cors_origins": [],
+          "jwt_expiry_secs": 3600,
+          "max_rows": 1000,
+          "realtime_enabled": true,
+          "refresh_expiry_secs": 2592000,
+          "signup_enabled": true,
+          "storage_max_bytes": 26214400,
+          "storage_max_objects": 100000,
+          "storage_quota_bytes": 1073741824
+         },
+         "slug": "<MCPSLUG>",
+         "status": "active",
+         "updated_at": "<TS>"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project confirm",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": {
+         "deleted": "<MCPPID>",
+         "slug": "<MCPSLUG>"
+        },
+        "type": "text"
+       }
+      ],
+      "isError": false
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project again",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "project not found",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "mcp tool delete_project no confirm real",
+    "status": 200,
+    "json": {
+     "id": 1,
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "delete_project requires confirm: true",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    }
+   },
+   {
+    "step": "ws no apikey",
+    "status": 401,
+    "raw": "{\"error\":{\"code\":\"unauthorized\",\"message\":\"missing apikey or Authorization header\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "84"
+    }
+   },
+   {
+    "step": "ws bad apikey",
+    "status": 401,
+    "raw": "{\"error\":{\"code\":\"unauthorized\",\"message\":\"invalid api key format\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "68"
+    }
+   },
+   {
+    "step": "ws missing project",
+    "status": 404,
+    "raw": "{\"error\":{\"code\":\"not_found\",\"message\":\"project nope-nope not found\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "70"
+    }
+   },
+   {
+    "step": "ws origin denied",
+    "status": 403,
+    "raw": "{\"error\":{\"code\":\"forbidden\",\"message\":\"origin not allowed\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "61"
+    }
+   },
+   {
+    "step": "ws origin allowed",
+    "status": 101
+   },
+   {
+    "step": "ws service connect",
+    "status": 101
+   },
+   {
+    "step": "ws connected msg",
+    "ws": {
+     "project": "<SLUG>",
+     "type": "connected"
+    }
+   },
+   {
+    "step": "ws pong",
+    "ws": {
+     "type": "pong"
+    }
+   },
+   {
+    "step": "ws ping frame",
+    "op": 10,
+    "data": "hi"
+   },
+   {
+    "step": "ws subscribed short",
+    "ws": {
+     "table": "public.todos",
+     "type": "subscribed"
+    }
+   },
+   {
+    "step": "ws subscribed again",
+    "ws": {
+     "table": "public.todos",
+     "type": "subscribed"
+    }
+   },
+   {
+    "step": "ws subscribe no table",
+    "ws": {
+     "message": "missing table",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws subscribe unknown table",
+    "ws": {
+     "message": "error returned from database: relation \"public.nope\" does not exist",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws subscribe bad ident",
+    "ws": {
+     "message": "invalid identifier: bad-name",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws subscribe rls as service",
+    "ws": {
+     "table": "public.rls_docs",
+     "type": "subscribed"
+    }
+   },
+   {
+    "step": "ws invalid json",
+    "ws": {
+     "message": "invalid json",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws unknown type",
+    "ws": {
+     "message": "unknown message type: nope",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws missing type",
+    "ws": {
+     "message": "missing type",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws unsubscribed rls",
+    "ws": {
+     "table": "public.rls_docs",
+     "type": "unsubscribed"
+    }
+   },
+   {
+    "step": "ws insert row",
+    "status": 201,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 13,
+      "meta": null,
+      "score": 3,
+      "title": "ws row"
+     }
+    ]
+   },
+   {
+    "step": "ws change event",
+    "ws": {
+     "at": "<TS>",
+     "old_record": null,
+     "op": "INSERT",
+     "record": {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 13,
+      "meta": null,
+      "score": 3,
+      "title": "ws row"
+     },
+     "table": "public.todos",
+     "type": "change"
+    }
+   },
+   {
+    "step": "ws unsubscribed todos",
+    "ws": {
+     "table": "public.todos",
+     "type": "unsubscribed"
+    }
+   },
+   {
+    "step": "ws insert row 2",
+    "status": 201,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 14,
+      "meta": null,
+      "score": 4,
+      "title": "ws row 2"
+     }
+    ]
+   },
+   {
+    "step": "ws no event after unsubscribe",
+    "op": "timeout",
+    "data": ""
+   },
+   {
+    "step": "ws anon connect",
+    "status": 101
+   },
+   {
+    "step": "ws anon connected msg",
+    "ws": {
+     "project": "<SLUG>",
+     "type": "connected"
+    }
+   },
+   {
+    "step": "ws anon subscribe denied",
+    "ws": {
+     "message": "permission denied for table public.todos",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws user connect",
+    "status": 101
+   },
+   {
+    "step": "ws user connected msg",
+    "ws": {
+     "project": "<SLUG>",
+     "type": "connected"
+    }
+   },
+   {
+    "step": "ws user rls denied",
+    "ws": {
+     "message": "realtime does not enforce row-level security on this table; use a service key",
+     "type": "error"
+    }
+   },
+   {
+    "step": "ws user subscribed todos",
+    "ws": {
+     "table": "public.todos",
+     "type": "subscribed"
+    }
+   },
+   {
+    "step": "create nort project",
+    "status": 201,
+    "json": {
+     "api_url": "<BASE>/p/<NORTSLUG>",
+     "created_at": "<TS>",
+     "db_name": "rb_<NORTSLUG>",
+     "id": "<NORTPID>",
+     "name": "<NORTNAME>",
+     "settings": {
+      "anon_role_enabled": false,
+      "cors_origins": [],
+      "jwt_expiry_secs": 3600,
+      "max_rows": 1000,
+      "realtime_enabled": true,
+      "refresh_expiry_secs": 2592000,
+      "signup_enabled": true,
+      "storage_max_bytes": 26214400,
+      "storage_max_objects": 100000,
+      "storage_quota_bytes": 1073741824
+     },
+     "slug": "<NORTSLUG>",
+     "status": "active",
+     "updated_at": "<TS>"
+    }
+   },
+   {
+    "step": "nort create key",
+    "status": 201,
+    "json": {
+     "created_at": "<TS>",
+     "id": "<UUID>",
+     "key": "<NORTKEY>",
+     "key_id": "<NORTKID>",
+     "name": "svc",
+     "role": "service",
+     "warning": "store this key now; it will not be shown again"
+    }
+   },
+   {
+    "step": "ws realtime disabled",
+    "status": 403,
+    "raw": "{\"error\":{\"code\":\"forbidden\",\"message\":\"realtime is disabled for this project\"}}",
+    "headers": {
+     "content-type": "application/json",
+     "x-content-type-options": "nosniff",
+     "x-frame-options": "DENY",
+     "referrer-policy": "no-referrer",
+     "permissions-policy": "camera=(), microphone=(), geolocation=()",
+     "cross-origin-opener-policy": "same-origin",
+     "cross-origin-resource-policy": "same-origin",
+     "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+     "cache-control": "no-store",
+     "x-request-id": "<UUID>",
+     "content-length": "80"
+    }
+   },
+   {
+    "step": "nort delete project",
+    "status": 204
+   },
+   {
+    "step": "audit after mcp",
+    "status": 200,
+    "json": [
+     {
+      "action": "realtime.enable",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "public.rls_docs",
+      "id": 32,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.write",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "ALTER TABLE rls_docs ENABLE ROW LEVEL SECURITY",
+      "id": 31,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.write",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "CREATE TABLE rls_docs (id bigserial primary key, body text, owner text)",
+      "id": 30,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "realtime.enable",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "public.mcp_things",
+      "id": 29,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "user.create",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "mcpuser@example.com",
+      "id": 28,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "api_key.create",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "mcp key",
+      "id": 27,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "migration.apply",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "mcp_mig",
+      "id": 26,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.read",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "SELECT title, score FROM todos WHERE title = ''",
+      "id": 25,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.write",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "INSERT INTO todos(title, score) VALUES ('', 7)",
+      "id": 24,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.read",
+      "actor": "mcp",
+      "at": "<TS>",
+      "detail": "SELECT count(*)::int AS n FROM todos",
+      "id": 23,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "storage.delete_bucket",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "adminb2",
+      "id": 22,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "storage.create_bucket",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "adminb2",
+      "id": 21,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "storage.create_bucket",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "privbucket",
+      "id": 20,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "auth.signin_failed",
+      "actor": "auth",
+      "at": "<TS>",
+      "detail": "cmp1@example.com",
+      "id": 19,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "auth.signin_failed",
+      "actor": "auth",
+      "at": "<TS>",
+      "detail": "cmp1@example.com",
+      "id": 18,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "signup",
+      "actor": "auth",
+      "at": "<TS>",
+      "detail": "cmp1@example.com",
+      "id": 17,
+      "ip": null,
+      "project_id": "<PID>"
+     },
+     {
+      "action": "realtime.enable",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "public.todos",
+      "id": 14,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "storage.create_bucket",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "adminbucket",
+      "id": 13,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "user.create",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "adminmade@example.com",
+      "id": 12,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "api_key.delete",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "<HEX12>",
+      "id": 11,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "api_key.create",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "tempkey",
+      "id": 10,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "api_key.create",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "anon",
+      "id": 9,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "api_key.create",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "svc",
+      "id": 8,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.read",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "SELECT n FROM generate_series(1, 5100) n",
+      "id": 7,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.read",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "SELECT 1 AS one;",
+      "id": 6,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.write",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "INSERT INTO todos(title,score) VALUES ('', 5)",
+      "id": 5,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "sql.read",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "SELECT count(*)::int AS n FROM todos",
+      "id": 4,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "migration.apply",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "init",
+      "id": 3,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "project.settings",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "{\"cors_origins\":[\"https://app.example.com\"],\"max_rows\":50,\"jwt_expiry_secs\":300,\"refresh_expiry_secs\":600,\"storage_max_bytes\":1000000,\"storage_quota_bytes\":500000,\"storage_max_objects\":50,\"realtime_enabled\":true,\"signup_enabled\":true,\"anon_role_enabled\":false}",
+      "id": 2,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     },
+     {
+      "action": "project.create",
+      "actor": "admin",
+      "at": "<TS>",
+      "detail": "<SLUG>",
+      "id": 1,
+      "ip": "<IP>",
+      "project_id": "<PID>"
+     }
+    ]
+   }
+  ]
+ }
+}

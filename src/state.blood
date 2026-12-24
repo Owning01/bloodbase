@@ -1,0 +1,63 @@
+namespace bloodbase
+
+/// Process-wide application state shared by every handler.
+pub struct AppState {
+    pub config: Config,
+    pub meta_path: str,
+    pub master_key: [u8; 32],
+    pub state: std.sync.Shared<std.sync.Mutex<ServerState>>,
+}
+
+pub fn app_state_new(config: Config) -> AppState {
+    let meta_path: str = config.meta_path.clone()
+    let master_key: [u8; 32] = config.master_key
+    let sh: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex<ServerState>(server_state_new())
+    AppState { config: config.clone(), meta_path: meta_path, master_key: master_key, state: sh }
+}
+
+pub fn state_auth_event(state: AppState) {
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| { st.metrics.auth_events += 1u64 })
+}
+
+pub fn state_sql_error(state: AppState) {
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| { st.metrics.sql_errors += 1u64 })
+}
+
+pub fn state_realtime_event(state: AppState) {
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| { st.metrics.realtime_events += 1u64 })
+}
+
+pub fn state_storage_bytes(state: AppState, n: u64) {
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| { st.metrics.storage_bytes += n })
+}
+
+pub fn state_observe(state: AppState, method: str, status: u16, ms: u64) {
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| {
+        metrics_observe(mut st.metrics, method, status, ms)
+    })
+}
+
+pub fn state_rate_check(state: AppState, key: str, per_minute: u64) -> bool needs { std.sys.Host } {
+    let now_ms: u64 = std.sys.Clock.now() / 1000000u64
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| -> bool {
+        rate_check(mut st.rate, key, per_minute, now_ms)
+    })
+}
+
+pub fn state_rate_sweep(state: AppState) needs { std.sys.Host } {
+    let now_ms: u64 = std.sys.Clock.now() / 1000000u64
+    std.sync.Shared.with_mutex(state.state, |mut st: ServerState| {
+        rate_sweep(mut st.rate, 50000u64, now_ms)
+    })
+}
+
+pub fn state_close(move state: AppState) {
+    let AppState { config: _c, meta_path: _m, master_key: _k, state: sh } = move state
+    std.sync.Shared.release_mutex<ServerState>(move sh)
+}
+
+pub fn state_metrics_render(state: AppState, total: i64, active: i64) -> str {
+    std.sync.Shared.with_mutex<ServerState, str>(state.state, |mut st: ServerState| -> str {
+        metrics_render(st.metrics, total, active)
+    })
+}

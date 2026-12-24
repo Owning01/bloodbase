@@ -1,0 +1,41 @@
+[PASS] healthz
+[PASS] admin health
+[PASS] crear proyecto
+[PASS] actualizar settings del proyecto
+[PASS] aplicar migracion
+[PASS] migracion idempotente y listado
+[PASS] crear API key service
+[PASS] REST insert
+[PASS] REST select con filtro
+[PASS] signup
+[PASS] signin
+[PASS] refresh
+[PASS] crear bucket
+[PASS] storage upload y download
+[PASS] URL firmada
+[PASS] MCP tools/list
+[PASS] WebSocket recibe cambios
+[PASS] seguridad: token admin invalido devuelve 401
+[PASS] seguridad: JWT alg=none devuelve 401
+[PASS] seguridad: crear proyecto B para aislamiento
+[PASS] seguridad: JWT de otro proyecto devuelve 401
+[PASS] seguridad: API key de otro proyecto devuelve 401
+[PASS] seguridad: API key revocada devuelve 401
+[PASS] seguridad: reuso de refresh revoca la familia
+[PASS] seguridad: inyeccion en order devuelve 400
+[PASS] seguridad: DELETE sin filtro devuelve 400
+[PASS] seguridad: path traversal rechazado
+[PASS] seguridad: CORS rechaza origen no permitido
+[PASS] seguridad: CSP y nosniff presentes
+[PASS] seguridad: contrasena debil devuelve 400
+[PASS] seguridad: cambiar contrasena exige la actual
+[PASS] seguridad: MCP delete_project sin confirm
+[PASS] seguridad: MCP run_sql de escritura en read_only
+[PASS] seguridad: auditoria registra eventos
+[PASS] seguridad: URL firmada manipulada devuelve 401
+[PASS] seguridad: realtime sin grant rechaza la suscripcion
+[PASS] seguridad: rate limit devuelve 429
+[CLEAN] proyecto e2e_092311 borrado
+[CLEAN] proyecto e2e_092311_b borrado
+
+Todas las pruebas pasaron.

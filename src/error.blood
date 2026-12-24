@@ -1,0 +1,136 @@
+namespace bloodbase
+
+/// Application-level error mapped to an HTTP status, machine code and safe message.
+@derive(Eq, Show)
+pub enum AppError {
+    BadRequest { msg: str },
+    Unauthorized { msg: str },
+    Forbidden { msg: str },
+    NotFound { msg: str },
+    Conflict { msg: str },
+    NotAcceptable { msg: str },
+    PayloadTooLarge,
+    QuotaExceeded,
+    RateLimited,
+    Upstream { msg: str },
+    Internal { detail: str },
+    PlainText { status: u16, msg: str },
+}
+
+pub fn AppError.status(e: AppError) -> u16 {
+    match e {
+        AppError.BadRequest { .. } => 400u16,
+        AppError.Unauthorized { .. } => 401u16,
+        AppError.Forbidden { .. } => 403u16,
+        AppError.NotFound { .. } => 404u16,
+        AppError.Conflict { .. } => 409u16,
+        AppError.NotAcceptable { .. } => 406u16,
+        AppError.PayloadTooLarge => 413u16,
+        AppError.QuotaExceeded => 507u16,
+        AppError.RateLimited => 429u16,
+        AppError.Upstream { .. } => 503u16,
+        AppError.Internal { .. } => 500u16,
+        AppError.PlainText { status, msg: _ } => status,
+    }
+}
+
+pub fn AppError.code(e: AppError) -> str {
+    match e {
+        AppError.BadRequest { .. } => "bad_request",
+        AppError.Unauthorized { .. } => "unauthorized",
+        AppError.Forbidden { .. } => "forbidden",
+        AppError.NotFound { .. } => "not_found",
+        AppError.Conflict { .. } => "conflict",
+        AppError.NotAcceptable { .. } => "not_acceptable",
+        AppError.PayloadTooLarge => "payload_too_large",
+        AppError.QuotaExceeded => "quota_exceeded",
+        AppError.RateLimited => "rate_limited",
+        AppError.Upstream { .. } => "upstream_error",
+        AppError.Internal { .. } => "internal_error",
+        AppError.PlainText { .. } => "plain_text",
+    }
+}
+
+pub fn AppError.public_message(e: AppError) -> str {
+    match e {
+        AppError.Internal { .. } => "internal server error",
+        AppError.BadRequest { msg } => msg.clone(),
+        AppError.Unauthorized { msg } => msg.clone(),
+        AppError.Forbidden { msg } => msg.clone(),
+        AppError.NotFound { msg } => msg.clone(),
+        AppError.Conflict { msg } => msg.clone(),
+        AppError.NotAcceptable { msg } => msg.clone(),
+        AppError.PayloadTooLarge => "payload too large",
+        AppError.QuotaExceeded => "storage quota exceeded",
+        AppError.RateLimited => "rate limited",
+        AppError.Upstream { msg } => "upstream error: ${msg}",
+        AppError.PlainText { status: _, msg } => msg.clone(),
+    }
+}
+
+pub fn error_response(e: AppError) -> http.Response {
+    if e is .PlainText { status, msg } {
+        return http.Response.text(status, msg.clone()).with_content_type("text/plain; charset=utf-8")
+    }
+    let inner = std.json.object()
+    inner.push("code", jstr(e.code()))
+    inner.push("message", jstr(e.public_message()))
+    let outer = std.json.object()
+    outer.push("error", inner.finish())
+    let resp: http.Response = http.Response.json(e.status(), outer.finish())
+    if e is .RateLimited {
+        resp.with_header("Retry-After", "60")
+    } else {
+        resp
+    }
+}
+
+pub fn map_sql_error(e: sql.Error) -> AppError {
+    match e {
+        sql.Error.UniqueViolation => AppError.Conflict { msg: "duplicate value violates a unique constraint" },
+        sql.Error.ForeignKeyViolation => AppError.BadRequest { msg: "referenced row does not exist" },
+        sql.Error.Constraint => AppError.BadRequest { msg: "value violates a database constraint" },
+        sql.Error.Timeout => AppError.BadRequest { msg: "query timed out" },
+        sql.Error.Busy => AppError.Internal { detail: "database busy" },
+        sql.Error.NotFound => AppError.NotFound { msg: "not found" },
+        sql.Error.Syntax { .. } => AppError.BadRequest { msg: "invalid SQL syntax" },
+        sql.Error.Decode => AppError.Internal { detail: "row decode error" },
+        sql.Error.Connection => AppError.Upstream { msg: "database unavailable" },
+        sql.Error.Transaction => AppError.Internal { detail: "transaction error" },
+        sql.Error.MigrationMismatch { .. } => AppError.Internal { detail: "migration mismatch" },
+        sql.Error.Usage => AppError.BadRequest { msg: "invalid input syntax" },
+        sql.Error.Internal => AppError.Internal { detail: "database error" },
+    }
+}
+
+pub fn map_pg_server_error(se: pg.ServerError) -> AppError {
+    let code: str = se.code
+    if code == "23505" { return AppError.Conflict { msg: "duplicate value violates a unique constraint" } }
+    if code == "23503" { return AppError.BadRequest { msg: "referenced row does not exist" } }
+    if code == "23502" { return AppError.BadRequest { msg: "a required field is missing" } }
+    if code == "23514" { return AppError.BadRequest { msg: "value violates a check constraint" } }
+    if code == "42501" { return AppError.Forbidden { msg: "permission denied" } }
+    if code == "42P01" { return AppError.NotFound { msg: "table not found" } }
+    if code == "42703" { return AppError.BadRequest { msg: "column not found" } }
+    if code == "42883" { return AppError.BadRequest { msg: "function not found" } }
+    if code == "3F000" { return AppError.BadRequest { msg: "schema not found" } }
+    if code == "42601" { return AppError.BadRequest { msg: "invalid SQL syntax" } }
+    if code == "22P02" { return AppError.BadRequest { msg: "invalid input syntax" } }
+    if code == "22001" { return AppError.BadRequest { msg: "value too long" } }
+    if code == "57014" { return AppError.BadRequest { msg: "query timed out" } }
+    AppError.Internal { detail: "database error ${se.code}: ${se.message}" }
+}
+
+pub fn map_pg_conn_error(e: pg.Error) -> AppError {
+    match e {
+        pg.Error.Server(se) => map_pg_server_error(se),
+        pg.Error.Config(_) => AppError.Internal { detail: "database config" },
+        pg.Error.Io(_) => AppError.Upstream { msg: "database unavailable" },
+        pg.Error.Protocol(_) => AppError.Upstream { msg: "database unavailable" },
+        pg.Error.Auth(_) => AppError.Internal { detail: "database auth" },
+        pg.Error.Tls(_) => AppError.Upstream { msg: "database unavailable" },
+        pg.Error.Codec(_) => AppError.Internal { detail: "database error" },
+        pg.Error.Closed => AppError.Upstream { msg: "database unavailable" },
+        pg.Error.Unsupported(_) => AppError.Internal { detail: "database error" },
+    }
+}

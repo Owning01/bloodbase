@@ -1,0 +1,1137 @@
+namespace bloodbase
+
+const VERSION: str = "0.1.0"
+
+pub fn require_admin(state: AppState, req: http.Request) -> () fails { AppError } {
+    let token: str = match auth_bearer(req) {
+        .Some(t) => t,
+        .None => fail AppError.Unauthorized { msg: "missing admin token" },
+    }
+    if !constant_time_eq(token, state.config.admin_token) {
+        fail AppError.Unauthorized { msg: "invalid admin token" }
+    }
+}
+
+pub fn audit_ip(state: AppState, req: http.Request) -> Option<str> {
+    if state.config.trust_proxy {
+        return .Some(client_ip(req))
+    }
+    // Blood's HTTP exchange does not expose the peer socket address; do not
+    // trust client-supplied headers. Same fallback RustBase uses without ConnectInfo.
+    .Some("unknown".clone())
+}
+
+pub fn jopt_str(v: Option<str>) -> std.json.Value {
+    match v {
+        .Some(s) => jstr(s),
+        .None => jnull(),
+    }
+}
+
+pub fn h_admin_health(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    meta_health(state.meta_path)?
+    let total: i64 = meta_count_projects(state.meta_path)?
+    let active: i64 = meta_count_active_projects(state.meta_path)?
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("status", jstr("ok")))
+    pairs.push(("meta", jstr("ok")))
+    pairs.push(("projects_total", jint(total)))
+    pairs.push(("projects_active", jint(active)))
+    pairs.push(("version", jstr(VERSION)))
+    http.Response.json(200u16, jobj(move pairs))
+}
+
+pub fn settings_json_value(s: ProjectSettings) -> std.json.Value {
+    let cors_items: Vec<std.json.Value> = Vec.new()
+    for i in 0u64..s.cors_origins.len() {
+        cors_items.push(jstr(s.cors_origins[i].clone()))
+    }
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("cors_origins", jarr(move cors_items)))
+    pairs.push(("max_rows", jint(s.max_rows)))
+    pairs.push(("jwt_expiry_secs", jint(s.jwt_expiry_secs)))
+    pairs.push(("refresh_expiry_secs", jint(s.refresh_expiry_secs)))
+    pairs.push(("storage_max_bytes", jint(s.storage_max_bytes)))
+    pairs.push(("storage_quota_bytes", jint(s.storage_quota_bytes)))
+    pairs.push(("storage_max_objects", jint(s.storage_max_objects)))
+    pairs.push(("realtime_enabled", jbool(s.realtime_enabled)))
+    pairs.push(("signup_enabled", jbool(s.signup_enabled)))
+    pairs.push(("anon_role_enabled", jbool(s.anon_role_enabled)))
+    jobj(move pairs)
+}
+
+pub fn project_json(p: Project, public_url: str) -> std.json.Value {
+    let settings: ProjectSettings = p.settings()
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(p.id.clone())))
+    pairs.push(("name", jstr(p.name.clone())))
+    pairs.push(("slug", jstr(p.slug.clone())))
+    pairs.push(("db_name", jstr(p.db_name.clone())))
+    pairs.push(("status", jstr(p.status.clone())))
+    pairs.push(("api_url", jstr("${public_url}/p/${p.slug}")))
+    pairs.push(("settings", settings_json_value(settings)))
+    pairs.push(("created_at", jstr(p.created_at.clone())))
+    pairs.push(("updated_at", jstr(p.updated_at.clone())))
+    jobj(move pairs)
+}
+
+pub fn admin_load_project(state: AppState, id: str) -> Project needs { std.sys.Host } fails { AppError } {
+    match meta_get_project(state.meta_path, id)? {
+        .Some(p) => p,
+        .None => fail AppError.NotFound { msg: "project ${id} not found" },
+    }
+}
+
+pub fn h_admin_list_projects(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let projects: Vec<Project> = meta_list_projects(state.meta_path)?
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(projects.len())
+    for p in move projects {
+        items.push(project_json(p, state.config.public_url))
+    }
+    http.Response.json(200u16, jarr(move items))
+}
+
+pub fn h_admin_get_project(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let project: Project = admin_load_project(state, id)?
+    http.Response.json(200u16, project_json(project, state.config.public_url))
+}
+
+fn has_control_chars(s: str) -> bool {
+    let bs: [u8] = s
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b < 32u8 || b == 127u8 {
+            return true
+        }
+        if b == 194u8 && i + 1u64 < bs.len() {
+            let b2: u8 = bs[i + 1u64]
+            if b2 >= 128u8 && b2 <= 159u8 {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn take_chars(s: str, max_chars: u64) -> str {
+    let bs: [u8] = s
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if (b & 0xC0u8) != 0x80u8 {
+            if count >= max_chars {
+                return s[0u64..i].clone()
+            }
+            count += 1u64
+        }
+        i += 1u64
+    }
+    s.clone()
+}
+
+pub fn unique_slug(state: AppState, name: str) -> str needs { std.sys.Host } fails { AppError } {
+    let base: str = slugify(name)
+    if is_reserved_slug(base) {
+        base.push("_x")
+    }
+    validate_slug(base)?
+    let candidate: str = base.clone()
+    let suffix: i64 = 2i64
+    loop {
+        match meta_get_project_by_slug(state.meta_path, candidate)? {
+            .None => return candidate,
+            .Some(_) => {},
+        }
+        let trimmed: str = take_chars(base, 26u64)
+        candidate = "${trimmed}_${suffix}"
+        suffix += 1i64
+        if suffix > 999i64 {
+            fail AppError.Conflict { msg: "could not allocate a unique slug" }
+        }
+    }
+}
+
+pub fn create_project_inner(state: AppState, name: str, mode: str, dsn: Option<str>, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    let trimmed: str = name.trim().clone()
+    if trimmed.is_empty() || std.text.char_count(trimmed) > 80u64 || has_control_chars(trimmed) {
+        fail AppError.BadRequest { msg: "name must be between 1 and 80 characters without control characters" }
+    }
+    let total: i64 = meta_count_projects(state.meta_path)?
+    if total.to_u64() >= state.config.max_projects {
+        fail AppError.Conflict { msg: "project limit reached (${state.config.max_projects})" }
+    }
+    let slug: str = unique_slug(state, trimmed)?
+    let project: Project = if mode == "external" {
+        let dsn_s: str = match dsn {
+            .Some(v) => v,
+            .None => fail AppError.BadRequest { msg: "dsn is required when mode is external" },
+        }
+        match validate_dsn_host(dsn_s, state.config.allow_local_dsn) {
+            .Some(reason) => fail AppError.Forbidden { msg: reason },
+            .None => {},
+        }
+        let pr: std.Result<Project, AppError> = try { provision_attach_external(dsn_s, state.master_key, trimmed, slug.clone())? }
+        match pr {
+            .Ok(p) => p,
+            .Err(_) => fail AppError.Upstream { msg: "could not attach the external database" },
+        }
+    } else if mode == "provision" {
+        let admin_url: str = match state.config.pg_admin_url {
+            .Some(v) => v.clone(),
+            .None => fail AppError.Upstream { msg: "PG_ADMIN_URL is not configured; set it to create managed databases" },
+        }
+        let pr: std.Result<Project, AppError> = try { provision_create(admin_url, state.master_key, trimmed, slug.clone())? }
+        match pr {
+            .Ok(p) => p,
+            .Err(_) => fail AppError.Upstream { msg: "could not provision the database" },
+        }
+    } else {
+        fail AppError.BadRequest { msg: "invalid mode: ${mode} (expected provision or external)" }
+    }
+    meta_insert_project(state.meta_path, project)?
+    let dsn_dec: str = project_dsn(state.master_key, project)?
+    let _jwt: [u8; 32] = decode_jwt_secret(state.master_key, project)?
+    let run_res: std.Result<bool, AppError> = try {
+        let pool: sql.pg.Pool = project_open_pool(dsn_dec)?
+        project_close_pool(move pool)
+        true
+    }
+    match run_res {
+        .Ok(_) => {},
+        .Err(e) => {
+            meta_update_status(state.meta_path, project.id, "error")?
+            fail e
+        },
+    }
+    let _ = meta_audit(state.meta_path, actor, "project.create", .Some(project.id.clone()), .Some(slug.clone()), ip)
+    let reloaded: Project = match meta_get_project(state.meta_path, project.id)? {
+        .Some(p) => p,
+        .None => project,
+    }
+    project_json(reloaded, state.config.public_url)
+}
+
+pub fn h_admin_create_project(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let body: std.json.Value = json_body_value(req)?
+    let name: str = match jget_str(body, "name") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "name is required" },
+    }
+    let mode: str = jget_str(body, "mode") ?? "provision"
+    let dsn: Option<str> = jget_str(body, "dsn")
+    let ip: Option<str> = audit_ip(state, req)
+    let project: std.json.Value = create_project_inner(state, name, mode, dsn, "admin", ip)?
+    http.Response.json(201u16, project)
+}
+
+pub fn delete_project_inner(state: AppState, id: str, actor: str, ip: Option<str>) -> () needs { std.sys.Host } fails { AppError } {
+    let project: Project = admin_load_project(state, id)?
+    match project.pg_admin_url_encrypted {
+        .Some(_) => {
+            let url_r: std.Result<Option<str>, AppError> = try { project_pg_admin_url(state.master_key, project)? }
+            let admin_url_opt: Option<str> = match url_r {
+                .Ok(o) => o,
+                .Err(_) => fail AppError.Internal { detail: "could not decrypt the provisioning admin url; project kept for retry" },
+            }
+            match admin_url_opt {
+                .Some(admin_url) => {
+                    let dr: std.Result<(), AppError> = try { provision_destroy(admin_url, project.slug, project.db_name)? }
+                    match dr {
+                        .Ok(_) => {},
+                        .Err(_) => fail AppError.Upstream { msg: "could not drop the project database; project kept for retry" },
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    remove_project_storage(state, project.id)
+    meta_delete_project(state.meta_path, project.id)?
+    let _ = meta_audit(state.meta_path, actor, "project.delete", .Some(project.id.clone()), .Some(project.slug.clone()), ip)
+}
+
+pub fn h_admin_delete_project(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let ip: Option<str> = audit_ip(state, req)
+    delete_project_inner(state, id, "admin", ip)?
+    http.Response.no_content()
+}
+
+fn parse_port(ps: str, origin: str) -> Option<i64> fails { AppError } {
+    if ps.is_empty() {
+        fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+    }
+    let bs: [u8] = ps
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if b < 48u8 || b > 57u8 {
+            fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+        }
+    }
+    let p: i64 = parse_i64_opt(ps) ?? -1i64
+    if p < 0i64 || p > 65535i64 {
+        fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+    }
+    .Some(p)
+}
+
+pub fn validate_cors_origin(origin: str) -> str fails { AppError } {
+    if origin == "*" {
+        return "*"
+    }
+    if origin.len() > 255u64 {
+        fail AppError.BadRequest { msg: "cors origin is too long" }
+    }
+    let bs: [u8] = origin
+    for i in 0u64..bs.len() {
+        if bs[i] <= 32u8 || bs[i] == 127u8 {
+            fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+        }
+    }
+    let sep: Option<u64> = try { .Some(std.text.find(origin, "://")?) } catch { std.NotFound { .. } => .None }
+    let idx: u64 = match sep {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" },
+    }
+    let scheme: str = to_ascii_lower(origin[0u64..idx].clone())
+    let default_port: i64 = if scheme == "http" {
+        80i64
+    } else if scheme == "https" {
+        443i64
+    } else {
+        fail AppError.BadRequest { msg: "cors origin must be scheme://host[:port], got ${origin}" }
+    }
+    let rest: str = origin[(idx + 3u64)..origin.len()].clone()
+    if rest.contains("?") || rest.contains("#") || rest.contains("@") {
+        fail AppError.BadRequest { msg: "cors origin must be scheme://host[:port], got ${origin}" }
+    }
+    let slash: Option<u64> = try { .Some(std.text.find(rest, "/")?) } catch { std.NotFound { .. } => .None }
+    let hostport: str = match slash {
+        .Some(p) => {
+            if p + 1u64 != rest.len() {
+                fail AppError.BadRequest { msg: "cors origin must be scheme://host[:port], got ${origin}" }
+            }
+            rest[0u64..p].clone()
+        },
+        .None => rest.clone(),
+    }
+    if hostport.is_empty() {
+        fail AppError.BadRequest { msg: "cors origin has no host" }
+    }
+    let host: str = ""
+    let port: Option<i64> = .None
+    let hp: [u8] = hostport
+    if hp[0u64] == 91u8 {
+        let close: Option<u64> = try { .Some(std.text.find(hostport, "]")?) } catch { std.NotFound { .. } => .None }
+        let ce: u64 = match close {
+            .Some(v) => v,
+            .None => fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" },
+        }
+        let inside: str = hostport[1u64..ce].clone()
+        if inside.is_empty() {
+            fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+        }
+        let ibs: [u8] = inside
+        for i in 0u64..ibs.len() {
+            let b: u8 = ibs[i]
+            let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8) || b == 58u8 || b == 46u8
+            if !ok {
+                fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+            }
+        }
+        host = hostport[0u64..(ce + 1u64)].clone()
+        if ce + 1u64 < hostport.len() {
+            if hp[ce + 1u64] != 58u8 {
+                fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+            }
+            let ps: str = hostport[(ce + 2u64)..hostport.len()].clone()
+            port = parse_port(ps, origin)?
+        }
+    } else {
+        let colon_count: u64 = std.text.count(hostport, ":")
+        if colon_count > 1u64 {
+            fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+        }
+        let colon: Option<u64> = try { .Some(std.text.find(hostport, ":")?) } catch { std.NotFound { .. } => .None }
+        let host_raw: str = match colon {
+            .Some(p) => {
+                let ps: str = hostport[(p + 1u64)..hostport.len()].clone()
+                port = parse_port(ps, origin)?
+                hostport[0u64..p].clone()
+            },
+            .None => hostport.clone(),
+        }
+        if host_raw.is_empty() {
+            fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+        }
+        let hbs: [u8] = host_raw
+        for i in 0u64..hbs.len() {
+            let b: u8 = hbs[i]
+            let ok: bool = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8
+            if !ok {
+                fail AppError.BadRequest { msg: "invalid cors origin: ${origin}" }
+            }
+        }
+        host = to_ascii_lower(host_raw)
+    }
+    let port_sql: str = match port {
+        .Some(p) => {
+            if p == default_port {
+                ""
+            } else {
+                ":${p}"
+            }
+        },
+        .None => "",
+    }
+    "${scheme}://${host}${port_sql}"
+}
+
+fn bounded_int(value: std.json.Value, field: str, min: i64, max: i64) -> i64 fails { AppError } {
+    let number: i64 = match value.as_i64() {
+        .Some(n) => n,
+        .None => fail AppError.BadRequest { msg: "${field} must be an integer" },
+    }
+    if number < min || number > max {
+        fail AppError.BadRequest { msg: "${field} must be between ${min} and ${max}" }
+    }
+    number
+}
+
+pub fn h_admin_update_project_settings(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let project: Project = admin_load_project(state, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let patch: std.json.Value = match jget_opt(body, "settings") {
+        .Some(v) => v,
+        .None => body,
+    }
+    let settings: ProjectSettings = project.settings()
+    match jget_opt(patch, "cors_origins") {
+        .Some(value) => {
+            match value {
+                std.json.Value.List { items } => {
+                    let origins: Vec<str> = Vec.with_capacity<str>(items.len())
+                    for i in 0u64..items.len() {
+                        let item = items.slice(i, i + 1u64)[0]
+                        match item.as_str() {
+                            .Some(o) => {
+                                let origin: str = o.clone()
+                                origins.push(validate_cors_origin(origin)?)
+                            },
+                            .None => fail AppError.BadRequest { msg: "cors_origins must contain strings" },
+                        }
+                    }
+                    settings.cors_origins = origins
+                },
+                _ => fail AppError.BadRequest { msg: "cors_origins must be an array" },
+            }
+        },
+        .None => {},
+    }
+    match jget_opt(patch, "max_rows") {
+        .Some(v) => settings.max_rows = bounded_int(v, "max_rows", 1i64, 100000i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "jwt_expiry_secs") {
+        .Some(v) => settings.jwt_expiry_secs = bounded_int(v, "jwt_expiry_secs", 60i64, 86400i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "refresh_expiry_secs") {
+        .Some(v) => settings.refresh_expiry_secs = bounded_int(v, "refresh_expiry_secs", 300i64, 31536000i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "storage_max_bytes") {
+        .Some(v) => settings.storage_max_bytes = bounded_int(v, "storage_max_bytes", 1i64, 1073741824i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "storage_quota_bytes") {
+        .Some(v) => settings.storage_quota_bytes = bounded_int(v, "storage_quota_bytes", 0i64, 1099511627776i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "storage_max_objects") {
+        .Some(v) => settings.storage_max_objects = bounded_int(v, "storage_max_objects", 0i64, 10000000i64)?,
+        .None => {},
+    }
+    match jget_opt(patch, "realtime_enabled") {
+        .Some(v) => match v.as_bool() {
+            .Some(b) => settings.realtime_enabled = b,
+            .None => fail AppError.BadRequest { msg: "realtime_enabled must be boolean" },
+        },
+        .None => {},
+    }
+    match jget_opt(patch, "signup_enabled") {
+        .Some(v) => match v.as_bool() {
+            .Some(b) => settings.signup_enabled = b,
+            .None => fail AppError.BadRequest { msg: "signup_enabled must be boolean" },
+        },
+        .None => {},
+    }
+    match jget_opt(patch, "anon_role_enabled") {
+        .Some(v) => match v.as_bool() {
+            .Some(b) => settings.anon_role_enabled = b,
+            .None => fail AppError.BadRequest { msg: "anon_role_enabled must be boolean" },
+        },
+        .None => {},
+    }
+    let settings_json: str = ProjectSettings.to_json_str(settings)
+    meta_update_settings(state.meta_path, project.id, settings_json)?
+    let ip: Option<str> = audit_ip(state, req)
+    let _ = meta_audit(state.meta_path, "admin", "project.settings", .Some(project.id.clone()), .Some(settings_json.clone()), ip)
+    let project2: Project = admin_load_project(state, id)?
+    http.Response.json(200u16, project_json(project2, state.config.public_url))
+}
+
+pub fn h_admin_list_tables(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            introspect_tables()?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_describe_table(state: AppState, req: http.Request, id: str, schema: str, table: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            introspect_columns(schema, table)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let sql_text: str = match jget_str(body, "sql") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "sql is required" },
+    }
+    let read_only: bool = jget_bool(body, "read_only") ?? true
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            execute_sql(proj, sql_text, read_only)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            let audit_sql: str = take_chars(redact_sql_literals(sql_text), 500u64)
+            let action: str = if read_only { "sql.read" } else { "sql.write" }
+            let ip: Option<str> = audit_ip(state, req)
+            let _ = meta_audit(state.meta_path, "admin", action, .Some(proj.project.id.clone()), .Some(audit_sql), ip)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_list_migrations(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let project: Project = admin_load_project(state, id)?
+    let rt: std.Result<std.json.Value, AppError> = try {
+        let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+        let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+        let r2: std.Result<std.json.Value, AppError> = try {
+            provide { sql.pg.Pooled(pool) } {
+                let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'checksum', checksum, 'applied_at', applied_at) ORDER BY applied_at), '[]'::jsonb)::text FROM rustbase.migrations", [])?
+                parse_json_str(txt)?
+            }
+        }
+        match r2 {
+            .Ok(v) => {
+                project_close_pool(move pool)
+                v
+            },
+            .Err(e) => {
+                project_close_pool(move pool)
+                fail e
+            },
+        }
+    }
+    match rt {
+        .Ok(v) => return http.Response.json(200u16, v),
+        .Err(_) => {},
+    }
+    let rows: Vec<MigrationRow> = meta_list_migrations(state.meta_path, project.id)?
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+    for r in move rows {
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("id", jstr(r.id.clone())))
+        pairs.push(("name", jstr(r.name.clone())))
+        pairs.push(("checksum", jstr(r.checksum.clone())))
+        pairs.push(("applied_at", jstr(r.applied_at.clone())))
+        items.push(jobj(move pairs))
+    }
+    http.Response.json(200u16, jarr(move items))
+}
+
+fn strip_trailing_semis(s: str) -> str {
+    let out: str = s.trim().clone()
+    while out.ends_with(";") {
+        out = out[0u64..(out.len() - 1u64)].trim().clone()
+    }
+    out
+}
+
+fn applied_at_expr() -> str {
+    "to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') || 'T' || to_char(applied_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') || 'Z'"
+}
+
+fn migration_already_json(id: str, name: str, checksum: str, applied_at: str) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(id)))
+    pairs.push(("name", jstr(name)))
+    pairs.push(("checksum", jstr(checksum)))
+    pairs.push(("applied_at", jstr(applied_at)))
+    pairs.push(("already_applied", jbool(true)))
+    jobj(move pairs)
+}
+
+fn pg_simple(mut conn: pg.Conn, sql_text: str) -> std.Result<Vec<pg.QueryResult>, AppError> needs { std.sys.Host } {
+    let r: std.Result<Vec<pg.QueryResult>, pg.Error> = try { .Ok(conn.simple_query(sql_text)?) } catch { e => .Err(move e) }
+    match r {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(map_pg_conn_error(e)),
+    }
+}
+
+fn pg_exec_simple(mut conn: pg.Conn, sql_text: str) -> Vec<pg.QueryResult> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Vec<pg.QueryResult>, AppError> = pg_simple(mut conn, sql_text)
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+fn pg_text_rows(move res: Vec<pg.QueryResult>) -> Vec<Vec<Option<str>>> {
+    let out: Vec<Vec<Option<str>>> = Vec.new<Vec<Option<str>>>()
+    for q in move res {
+        let rows = q.rows
+        for row in move rows {
+            let cells: Vec<Option<str>> = Vec.with_capacity<Option<str>>(row.len())
+            for cell in move row {
+                match cell {
+                    .Some(bytes) => {
+                        let s: str = try { std.bytes.to_str(bytes.view_of())? } catch { _ => "" }
+                        cells.push(.Some(s))
+                    },
+                    .None => {
+                        cells.push(.None)
+                    },
+                }
+            }
+            out.push(move cells)
+        }
+    }
+    out
+}
+
+fn first_trip(move rows: Vec<Vec<Option<str>>>) -> (Option<str>, Option<str>, Option<str>) {
+    let a: Option<str> = .None
+    let b: Option<str> = .None
+    let c: Option<str> = .None
+    for row in move rows {
+        let i: u64 = 0u64
+        for cell in move row {
+            if i == 0u64 {
+                a = cell
+            } else if i == 1u64 {
+                b = cell
+            } else if i == 2u64 {
+                c = cell
+            }
+            i += 1u64
+        }
+        return (a, b, c)
+    }
+    (a, b, c)
+}
+
+fn first_cell(move res: Vec<pg.QueryResult>) -> Option<str> {
+    let rows: Vec<Vec<Option<str>>> = pg_text_rows(move res)
+    for row in move rows {
+        for cell in move row {
+            return cell
+        }
+    }
+    .None
+}
+
+fn pg_connect_dsn(dsn: str) -> pg.Conn needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<pg.Conn, pg.Error> = try {
+        let cfg: pg.Config = pg.Config.from_url(dsn)?
+        pg.connect(cfg)?
+    }
+    match r {
+        .Ok(c) => c,
+        .Err(e) => fail map_pg_conn_error(e),
+    }
+}
+
+fn migration_run_conn(state: AppState, mut conn: pg.Conn, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    let checksum: str = sha256_hex(sql_text)
+    match meta_find_migration(state.meta_path, proj.project.id, name)? {
+        .Some(ex) => {
+            if ex.checksum == checksum {
+                return migration_already_json(ex.id, ex.name, ex.checksum, ex.applied_at)
+            }
+            fail AppError.Conflict { msg: "migration ${name} was already applied with a different checksum" }
+        },
+        .None => {},
+    }
+    let lock_key: str = "rustbase:migrate:${proj.project.id}"
+    let body: str = strip_trailing_semis(sql_text)
+    let _begin: Vec<pg.QueryResult> = pg_exec_simple(mut conn, "BEGIN")?
+    let lock_lit: str = quote_literal(lock_key)
+    let _lock: Vec<pg.QueryResult> = pg_exec_simple(mut conn, "SELECT pg_advisory_xact_lock(hashtext(${lock_lit}), 0)")?
+    let name_lit: str = quote_literal(name)
+    let ap_expr: str = applied_at_expr()
+    let check_sql: str = "SELECT id::text, checksum, ${ap_expr} FROM rustbase.migrations WHERE name = ${name_lit}"
+    let check_qr: Vec<pg.QueryResult> = pg_exec_simple(mut conn, check_sql)?
+    let check_rows: Vec<Vec<Option<str>>> = pg_text_rows(move check_qr)
+    if check_rows.len() > 0u64 {
+        let trip: (Option<str>, Option<str>, Option<str>) = first_trip(move check_rows)
+        let (id_o, ck_o, at_o) = trip
+        let id_s: str = id_o ?? ""
+        let ck_s: str = ck_o ?? ""
+        let at_s: str = at_o ?? ""
+        if ck_s == checksum {
+            return migration_already_json(id_s, name.clone(), ck_s, at_s)
+        }
+        fail AppError.Conflict { msg: "migration ${name} was already applied with a different checksum" }
+    }
+    match meta_find_migration(state.meta_path, proj.project.id, name)? {
+        .Some(ex) => {
+            if ex.checksum == checksum {
+                return migration_already_json(ex.id, ex.name, ex.checksum, ex.applied_at)
+            }
+            fail AppError.Conflict { msg: "migration ${name} was already applied with a different checksum" }
+        },
+        .None => {},
+    }
+    let script_res: std.Result<Vec<pg.QueryResult>, AppError> = pg_simple(mut conn, body)
+    let _script_out: Vec<pg.QueryResult> = match script_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            state_sql_error(state)
+            fail e
+        },
+    }
+    let id: str = random_uuid_v4()?
+    let id_lit: str = quote_literal(id)
+    let ck_lit: str = quote_literal(checksum)
+    let ins_sql: str = "INSERT INTO rustbase.migrations (id, name, checksum) VALUES (${id_lit}, ${name_lit}, ${ck_lit}) RETURNING ${ap_expr}"
+    let ins_qr: Vec<pg.QueryResult> = pg_exec_simple(mut conn, ins_sql)?
+    let applied_at_text: str = first_cell(move ins_qr) ?? ""
+    let _commit: Vec<pg.QueryResult> = pg_exec_simple(mut conn, "COMMIT")?
+    let stored_sql: str = redact_sql_literals(sql_text)
+    let mirror: std.Result<(), AppError> = try { meta_insert_migration(state.meta_path, id, proj.project.id, name, stored_sql, checksum, applied_at_text.clone())? }
+    let history_mirror: bool = match mirror {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let _ = meta_audit(state.meta_path, actor, "migration.apply", .Some(proj.project.id.clone()), .Some(name.clone()), ip)
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(id.clone())))
+    pairs.push(("name", jstr(name.clone())))
+    pairs.push(("checksum", jstr(checksum.clone())))
+    pairs.push(("applied_at", jstr(applied_at_text.clone())))
+    pairs.push(("history_mirror", jbool(history_mirror)))
+    jobj(move pairs)
+}
+
+pub fn apply_migration_inner(state: AppState, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    if name.trim().is_empty() {
+        fail AppError.BadRequest { msg: "migration name is required" }
+    }
+    if sql_text.trim().is_empty() {
+        fail AppError.BadRequest { msg: "migration sql is required" }
+    }
+    if sql_text.len() > 1048576u64 {
+        fail AppError.PayloadTooLarge
+    }
+    match blocked_sql_feature(sql_text) {
+        .Some(feature) => fail AppError.BadRequest { msg: "migration uses a blocked PostgreSQL feature: ${feature}" },
+        .None => {},
+    }
+    match transaction_control_statement(sql_text) {
+        .Some(statement) => fail AppError.BadRequest { msg: "migration contains a transaction control statement: ${statement}" },
+        .None => {},
+    }
+    let create_res: std.Result<i64, AppError> = try {
+        db_exec("CREATE TABLE IF NOT EXISTS rustbase.migrations (id text PRIMARY KEY, name text NOT NULL UNIQUE, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())", [])?
+    }
+    match create_res {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "preparing migration history" },
+    }
+    let conn: pg.Conn = pg_connect_dsn(proj.dsn)?
+    let out_res: std.Result<std.json.Value, AppError> = try {
+        migration_run_conn(state, mut conn, proj, name, sql_text, actor, ip)?
+    }
+    pg.Conn.close(move conn)
+    match out_res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+pub fn h_admin_apply_migration(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let name: str = match jget_str(body, "name") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "name is required" },
+    }
+    let sql_text: str = match jget_str(body, "sql") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "sql is required" },
+    }
+    let ip: Option<str> = audit_ip(state, req)
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            apply_migration_inner(state, proj, name, sql_text, "admin", ip)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(201u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_list_keys(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let project: Project = admin_load_project(state, id)?
+    let rows: Vec<ApiKeyRow> = meta_list_api_keys(state.meta_path, project.id)?
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+    for r in move rows {
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("id", jstr(r.id.clone())))
+        pairs.push(("name", jstr(r.name.clone())))
+        pairs.push(("key_id", jstr(r.key_id.clone())))
+        pairs.push(("role", jstr(r.role.clone())))
+        pairs.push(("last_used_at", jopt_str(r.last_used_at)))
+        pairs.push(("created_at", jstr(r.created_at.clone())))
+        items.push(jobj(move pairs))
+    }
+    http.Response.json(200u16, jarr(move items))
+}
+
+pub fn create_api_key_inner(state: AppState, proj: ProjectCtx, name: str, role: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+    let r: DbRole = match parse_db_role(role) {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "role must be anon, authenticated or service" },
+    }
+    let generated: GeneratedApiKey = generate_api_key()?
+    let id: str = random_uuid_v4()?
+    let created_at: str = now_rfc3339()
+    let role_s: str = DbRole.as_str(r)
+    meta_insert_api_key(state.meta_path, id, proj.project.id, name, generated.key_id, generated.secret_hash, role_s, created_at)?
+    let _ = meta_audit(state.meta_path, actor, "api_key.create", .Some(proj.project.id.clone()), .Some(name.clone()), ip)
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(id.clone())))
+    pairs.push(("name", jstr(name.clone())))
+    pairs.push(("role", jstr(role_s.clone())))
+    pairs.push(("key_id", jstr(generated.key_id.clone())))
+    pairs.push(("key", jstr(generated.full.clone())))
+    pairs.push(("created_at", jstr(created_at.clone())))
+    pairs.push(("warning", jstr("store this key now; it will not be shown again")))
+    jobj(move pairs)
+}
+
+pub fn h_admin_create_key(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let name: str = jget_str(body, "name") ?? "api key"
+    let role: str = jget_str(body, "role") ?? "service"
+    let ip: Option<str> = audit_ip(state, req)
+    let v: std.json.Value = create_api_key_inner(state, proj, name, role, "admin", ip)?
+    http.Response.json(201u16, v)
+}
+
+pub fn h_admin_delete_key(state: AppState, req: http.Request, id: str, key_id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let project: Project = admin_load_project(state, id)?
+    let removed: bool = meta_delete_api_key(state.meta_path, project.id, key_id)?
+    if !removed {
+        fail AppError.NotFound { msg: "api key not found" }
+    }
+    let ip: Option<str> = audit_ip(state, req)
+    let _ = meta_audit(state.meta_path, "admin", "api_key.delete", .Some(project.id.clone()), .Some(key_id.clone()), ip)
+    http.Response.no_content()
+}
+
+pub fn list_users_inner() -> str needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.created_at DESC), '[]'::jsonb)::text FROM (SELECT id, email, created_at, last_sign_in_at, raw_user_meta_data AS user_metadata, raw_app_meta_data AS app_metadata FROM auth.users) _rb", [])?
+}
+
+pub fn h_admin_list_users(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let txt: str = list_users_inner()?
+            parse_json_str(txt)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn create_user_inner(state: AppState, proj: ProjectCtx, email: str, password: str, data: std.json.Value, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let lower: str = to_ascii_lower(email.trim())
+    if !is_valid_email(lower) {
+        fail AppError.BadRequest { msg: "invalid email address" }
+    }
+    validate_password(password)?
+    validate_user_metadata(data)?
+    let hash: str = hash_password(password)?
+    let data_str: str = data.encode()
+    let qres: std.Result<str, AppError> = try {
+        db_scalar<str>("WITH _ins AS (INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data) VALUES ($1, $2, $3) RETURNING id, email, raw_user_meta_data, raw_app_meta_data) SELECT to_jsonb(_ins)::text FROM _ins", [sql.text(lower), sql.text(hash), sql.text(data_str)])?
+    }
+    let txt: str = match qres {
+        .Ok(v) => v,
+        .Err(e) => {
+            let dup: bool = match sql.pg.Pg.last_server_error() {
+                .Some(se) => se.code == "23505",
+                .None => false,
+            }
+            if dup {
+                fail AppError.Conflict { msg: "email already registered" }
+            }
+            fail e
+        },
+    }
+    let user: std.json.Value = parse_json_str(txt)?
+    let _ = meta_audit(state.meta_path, actor, "user.create", .Some(proj.project.id.clone()), .Some(lower.clone()), ip)
+    user
+}
+
+pub fn h_admin_create_user(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let email: str = match jget_str(body, "email") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "email is required" },
+    }
+    let password: str = match jget_str(body, "password") {
+        .Some(v) => v,
+        .None => fail AppError.BadRequest { msg: "password is required" },
+    }
+    let data: std.json.Value = jget_opt(body, "data") ?? jobj(Vec.new<(str, std.json.Value)>())
+    let ip: Option<str> = audit_ip(state, req)
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            create_user_inner(state, proj, email, password, data, "admin", ip)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(201u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_list_buckets(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            list_buckets_direct(proj)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_create_bucket(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let body: std.json.Value = json_body_value(req)?
+    let name: str = match jget_str(body, "name") {
+        .Some(v) => v.trim().clone(),
+        .None => fail AppError.BadRequest { msg: "name is required" },
+    }
+    validate_bucket(name)?
+    let public: bool = jget_bool(body, "public") ?? false
+    let ip: Option<str> = audit_ip(state, req)
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            let bucket: std.json.Value = create_bucket_direct(proj, name, public)?
+            let dir: str = "${state.config.data_dir}/storage/${proj.project.id}/${name}"
+            let mk: std.Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(dir)? }
+            match mk {
+                .Ok(_) => {},
+                .Err(_) => fail AppError.Internal { detail: "creating bucket dir" },
+            }
+            harden_dir(dir.clone())
+            let _ = meta_audit(state.meta_path, "admin", "storage.create_bucket", .Some(proj.project.id.clone()), .Some(name.clone()), ip)
+            bucket
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(201u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn enable_realtime_inner(state: AppState, proj: ProjectCtx, table: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let (schema, table_name): (str, str) = parse_table_ref(table)?
+    let table_sql: str = table_ref_sql(schema, table_name)?
+    let exists: bool = db_scalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2 AND table_type = 'BASE TABLE')", [sql.text(schema), sql.text(table_name)])?
+    if !exists {
+        fail AppError.NotFound { msg: "table ${table} not found" }
+    }
+    let escaped: str = std.text.replace(table_sql, "'", "''")
+    let call: str = "SELECT rustbase.enable_realtime('${escaped}'::regclass)"
+    let _ = db_exec(call, [])?
+    let _ = meta_audit(state.meta_path, actor, "realtime.enable", .Some(proj.project.id.clone()), .Some(table.clone()), ip)
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("table", jstr("${schema}.${table_name}")))
+    pairs.push(("realtime", jbool(true)))
+    pairs.push(("channel", jstr("rustbase_${proj.project.slug}")))
+    jobj(move pairs)
+}
+
+pub fn h_admin_enable_realtime(state: AppState, req: http.Request, id: str, table: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
+    let ip: Option<str> = audit_ip(state, req)
+    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let res: std.Result<std.json.Value, AppError> = try {
+        provide { sql.pg.Pooled(pool) } {
+            enable_realtime_inner(state, proj, table, "admin", ip)?
+        }
+    }
+    match res {
+        .Ok(v) => {
+            project_close_pool(move pool)
+            http.Response.json(200u16, v)
+        },
+        .Err(e) => {
+            project_close_pool(move pool)
+            fail e
+        },
+    }
+}
+
+pub fn h_admin_audit_log(state: AppState, req: http.Request, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host } fails { AppError } {
+    require_admin(state, req)?
+    let limit_raw: i64 = match qget(params, "limit") {
+        .Some(v) => parse_i64_opt(v) ?? 100i64,
+        .None => 100i64,
+    }
+    let limit: i64 = if limit_raw < 1i64 { 1i64 } else if limit_raw > 500i64 { 500i64 } else { limit_raw }
+    let offset_raw: i64 = match qget(params, "offset") {
+        .Some(v) => parse_i64_opt(v) ?? 0i64,
+        .None => 0i64,
+    }
+    let offset: i64 = if offset_raw < 0i64 { 0i64 } else { offset_raw }
+    let project_id: Option<str> = qget(params, "project_id")
+    let rows: Vec<AuditRow> = meta_list_audit(state.meta_path, limit, offset, project_id)?
+    let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(rows.len())
+    for r in move rows {
+        let pairs: Vec<(str, std.json.Value)> = Vec.new()
+        pairs.push(("id", jint(r.id)))
+        pairs.push(("at", jstr(r.at.clone())))
+        pairs.push(("actor", jstr(r.actor.clone())))
+        pairs.push(("action", jstr(r.action.clone())))
+        pairs.push(("project_id", jopt_str(r.project_id)))
+        pairs.push(("detail", jopt_str(r.detail)))
+        pairs.push(("ip", jopt_str(r.ip)))
+        items.push(jobj(move pairs))
+    }
+    http.Response.json(200u16, jarr(move items))
+}
+
+pub fn h_admin_mcp_config(state: AppState, req: http.Request) -> http.Response fails { AppError } {
+    require_admin(state, req)?
+    let hdr_pairs: Vec<(str, std.json.Value)> = Vec.new()
+    hdr_pairs.push(("Authorization", jstr("Bearer <RUSTBASE_ADMIN_TOKEN>")))
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("url", jstr("${state.config.public_url}/mcp")))
+    pairs.push(("transport", jstr("streamable-http")))
+    pairs.push(("headers", jobj(move hdr_pairs)))
+    pairs.push(("protocol", jstr("2025-06-18")))
+    http.Response.json(200u16, jobj(move pairs))
+}

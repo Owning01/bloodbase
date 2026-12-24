@@ -1,0 +1,348 @@
+namespace bloodbase
+
+const META_SCHEMA: str = "CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, db_name TEXT NOT NULL, dsn_encrypted TEXT NOT NULL, jwt_secret_encrypted TEXT NOT NULL, pg_admin_url_encrypted TEXT, status TEXT NOT NULL DEFAULT 'active', settings_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, key_id TEXT NOT NULL UNIQUE, secret_hash TEXT NOT NULL, role TEXT NOT NULL, last_used_at TEXT, created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS project_migrations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, sql TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, project_id TEXT, detail TEXT, ip TEXT); CREATE TABLE IF NOT EXISTS auth_lockouts (project_id TEXT NOT NULL, email_hash TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (project_id, email_hash)); CREATE INDEX IF NOT EXISTS idx_api_keys_project ON api_keys(project_id); CREATE INDEX IF NOT EXISTS idx_migrations_project ON project_migrations(project_id); CREATE UNIQUE INDEX IF NOT EXISTS idx_migrations_unique ON project_migrations(project_id, name); CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC); CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_log(project_id); CREATE INDEX IF NOT EXISTS idx_auth_lockouts_updated ON auth_lockouts(updated_at);"
+
+pub fn meta_init(meta_path: str) -> () needs { std.sys.Host } fails { AppError } {
+    let parent: str = std.path.parent(meta_path) catch { _ => "" }
+    if !parent.is_empty() && parent != "." {
+        let mk: std.Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(parent)
+        match mk {
+            .Ok(_) => {},
+            .Err(_) => fail AppError.Internal { detail: "creating meta dir ${parent}" },
+        }
+    }
+    let r: std.Result<(), sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec_script(META_SCHEMA)?
+            let cutoff: str = rfc3339_minus_days(30i64)
+            let _ = sql.exec("DELETE FROM auth_lockouts WHERE updated_at < ?", [sql.text(cutoff)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+    let _ = fs_set_mode(meta_path, 384u32)
+}
+
+pub fn meta_health(meta_path: str) -> () needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<(), sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            let _ = sql.exec("SELECT 1", [])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_list_projects(meta_path: str) -> Vec<Project> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Vec<Project>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_as<Project>("SELECT * FROM projects ORDER BY created_at DESC", [])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_get_project(meta_path: str, id: str) -> Option<Project> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Option<Project>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_opt<Project>("SELECT * FROM projects WHERE id = ?", [sql.text(id)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_get_project_by_slug(meta_path: str, slug: str) -> Option<Project> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Option<Project>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_opt<Project>("SELECT * FROM projects WHERE slug = ?", [sql.text(slug)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+fn opt_text(v: Option<str>) -> sql.Val {
+    match v {
+        .Some(s) => sql.text(s),
+        .None => sql.null(),
+    }
+}
+
+pub fn meta_insert_project(meta_path: str, p: Project) needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("INSERT INTO projects (id, name, slug, db_name, dsn_encrypted, jwt_secret_encrypted, pg_admin_url_encrypted, status, settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [sql.text(p.id), sql.text(p.name), sql.text(p.slug), sql.text(p.db_name), sql.text(p.dsn_encrypted), sql.text(p.jwt_secret_encrypted), opt_text(p.pg_admin_url_encrypted), sql.text(p.status), sql.text(p.settings_json), sql.text(p.created_at), sql.text(p.updated_at)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_update_status(meta_path: str, id: str, status: str) needs { std.sys.Host } fails { AppError } {
+    let now: str = now_rfc3339()
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("UPDATE projects SET status = ?, updated_at = ? WHERE id = ?", [sql.text(status), sql.text(now), sql.text(id)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_update_settings(meta_path: str, id: str, settings_json: str) needs { std.sys.Host } fails { AppError } {
+    let now: str = now_rfc3339()
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("UPDATE projects SET settings_json = ?, updated_at = ? WHERE id = ?", [sql.text(settings_json), sql.text(now), sql.text(id)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_delete_project(meta_path: str, id: str) needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("DELETE FROM projects WHERE id = ?", [sql.text(id)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_count_projects(meta_path: str) -> i64 needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.scalar<i64>("SELECT COUNT(*) FROM projects", [])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_count_active_projects(meta_path: str) -> i64 needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.scalar<i64>("SELECT COUNT(*) FROM projects WHERE status = 'active'", [])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_insert_api_key(meta_path: str, id: str, project_id: str, name: str, key_id: str, secret_hash: str, role: str, created_at: str) needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("INSERT INTO api_keys (id, project_id, name, key_id, secret_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [sql.text(id), sql.text(project_id), sql.text(name), sql.text(key_id), sql.text(secret_hash), sql.text(role), sql.text(created_at)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_list_api_keys(meta_path: str, project_id: str) -> Vec<ApiKeyRow> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Vec<ApiKeyRow>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_as<ApiKeyRow>("SELECT * FROM api_keys WHERE project_id = ? ORDER BY created_at DESC", [sql.text(project_id)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_find_api_key(meta_path: str, key_id: str) -> Option<ApiKeyRow> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Option<ApiKeyRow>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_opt<ApiKeyRow>("SELECT * FROM api_keys WHERE key_id = ?", [sql.text(key_id)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_touch_api_key(meta_path: str, id: str) needs { std.sys.Host } fails { AppError } {
+    let now: str = now_rfc3339()
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("UPDATE api_keys SET last_used_at = ? WHERE id = ?", [sql.text(now), sql.text(id)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_delete_api_key(meta_path: str, project_id: str, key_id: str) -> bool needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("DELETE FROM api_keys WHERE project_id = ? AND key_id = ?", [sql.text(project_id), sql.text(key_id)])?
+        }
+    }
+    match r {
+        .Ok(n) => n > 0i64,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_insert_migration(meta_path: str, id: str, project_id: str, name: str, sql_text: str, checksum: str, applied_at: str) needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("INSERT INTO project_migrations (id, project_id, name, sql, checksum, applied_at) VALUES (?, ?, ?, ?, ?, ?)", [sql.text(id), sql.text(project_id), sql.text(name), sql.text(sql_text), sql.text(checksum), sql.text(applied_at)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_list_migrations(meta_path: str, project_id: str) -> Vec<MigrationRow> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Vec<MigrationRow>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_as<MigrationRow>("SELECT * FROM project_migrations WHERE project_id = ? ORDER BY applied_at ASC", [sql.text(project_id)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_find_migration(meta_path: str, project_id: str, name: str) -> Option<MigrationRow> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Option<MigrationRow>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.query_opt<MigrationRow>("SELECT * FROM project_migrations WHERE project_id = ? AND name = ? ORDER BY applied_at DESC LIMIT 1", [sql.text(project_id), sql.text(name)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_auth_locked_until(meta_path: str, project_id: str, email_hash: str) -> Option<str> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Option<str>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.scalar_opt<str>("SELECT locked_until FROM auth_lockouts WHERE project_id = ? AND email_hash = ?", [sql.text(project_id), sql.text(email_hash)])?
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_record_auth_failure(meta_path: str, project_id: str, email_hash: str, max_failures: i64, lock_secs: i64) needs { std.sys.Host } fails { AppError } {
+    let now: str = now_rfc3339()
+    let locked_until: str = rfc3339_after_secs(lock_secs)
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("INSERT INTO auth_lockouts (project_id, email_hash, failures, locked_until, updated_at) VALUES (?, ?, 1, CASE WHEN 1 >= ? THEN ? ELSE NULL END, ?) ON CONFLICT(project_id, email_hash) DO UPDATE SET failures = auth_lockouts.failures + 1, locked_until = CASE WHEN auth_lockouts.failures + 1 >= ? THEN ? ELSE NULL END, updated_at = excluded.updated_at",
+                [sql.text(project_id), sql.text(email_hash), sql.int(max_failures), sql.text(locked_until), sql.text(now), sql.int(max_failures), sql.text(locked_until)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_clear_auth_failures(meta_path: str, project_id: str, email_hash: str) needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("DELETE FROM auth_lockouts WHERE project_id = ? AND email_hash = ?", [sql.text(project_id), sql.text(email_hash)])?
+        }
+    }
+    match r {
+        .Ok(_) => {},
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+pub fn meta_audit(meta_path: str, actor: str, action: str, project_id: Option<str>, detail: Option<str>, ip: Option<str>) -> bool needs { std.sys.Host } {
+    let now: str = now_rfc3339()
+    let r: std.Result<i64, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            sql.exec("INSERT INTO audit_log (at, actor, action, project_id, detail, ip) VALUES (?, ?, ?, ?, ?, ?)", [sql.text(now), sql.text(actor), sql.text(action), opt_text(project_id), opt_text(detail), opt_text(ip)])?
+        }
+    }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+pub fn meta_list_audit(meta_path: str, limit: i64, offset: i64, project_id: Option<str>) -> Vec<AuditRow> needs { std.sys.Host } fails { AppError } {
+    let r: std.Result<Vec<AuditRow>, sql.Error> = try {
+        provide { sql.sqlite.Open(meta_path, .{}) } {
+            match project_id {
+                .Some(id) => sql.query_as<AuditRow>("SELECT * FROM audit_log WHERE project_id = ? ORDER BY id DESC LIMIT ? OFFSET ?", [sql.text(id), sql.int(limit), sql.int(offset)])?,
+                .None => sql.query_as<AuditRow>("SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", [sql.int(limit), sql.int(offset)])?,
+            }
+        }
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail map_sql_error(e),
+    }
+}
+
+test "meta lockout roundtrip" {
+    provide { std.sys.Host } {
+        let dir: str = std.sys.temp_dir()
+        let path: str = "${dir}/bb_meta_test_${random_hex(8u64)?}.db"
+        meta_init(path)?
+        assert (meta_auth_locked_until(path, "p1", "h1")?) is .None
+        meta_record_auth_failure(path, "p1", "h1", 3i64, 60i64)?
+        meta_record_auth_failure(path, "p1", "h1", 3i64, 60i64)?
+        assert (meta_auth_locked_until(path, "p1", "h1")?) is .None
+        meta_record_auth_failure(path, "p1", "h1", 3i64, 60i64)?
+        assert (meta_auth_locked_until(path, "p1", "h1")?) is .Some(_)
+        meta_clear_auth_failures(path, "p1", "h1")?
+        assert (meta_auth_locked_until(path, "p1", "h1")?) is .None
+        let now: str = now_rfc3339()
+        let p = Project { id: "id1", name: "Demo", slug: "demo", db_name: "rb_demo", dsn_encrypted: "x", jwt_secret_encrypted: "y", pg_admin_url_encrypted: .None, status: "active", settings_json: "{}", created_at: now.clone(), updated_at: now }
+        meta_insert_project(path, p)?
+        assert meta_count_projects(path)? == 1i64
+        assert meta_count_active_projects(path)? == 1i64
+        assert (meta_get_project(path, "id1")?) is .Some(_)
+        assert (meta_get_project_by_slug(path, "demo")?) is .Some(_)
+        meta_audit(path, "admin", "test", .Some("id1"), .Some("detail"), .Some("127.0.0.1"))
+        let rows = meta_list_audit(path, 10i64, 0i64, .None)?
+        assert rows.len() == 1u64
+        assert rows[0].action == "test"
+        let _ = try { std.sys.Fs.remove(path)? } catch { _ => {} }
+    }
+}

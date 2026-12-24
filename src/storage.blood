@@ -1,0 +1,646 @@
+namespace bloodbase
+
+@derive(sql.Row)
+struct OwnerRow {
+    owner: Option<str>,
+}
+
+@derive(sql.Row)
+struct ObjMetaRow {
+    mime_type: str,
+    size_bytes: i64,
+    owner: Option<str>,
+}
+
+@derive(sql.Row)
+struct UsageRow {
+    total_bytes: i64,
+    total_objects: i64,
+    existing_bytes: i64,
+    existing_objects: i64,
+}
+
+pub struct BucketRow {
+    pub id: str,
+    pub name: str,
+    pub public: bool,
+    pub created_at: str,
+}
+
+fn opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+        .None => match b {
+            .Some(_) => false,
+            .None => true,
+        },
+    }
+}
+
+pub fn pct_decode_path(s: str) -> str {
+    let bs: [u8] = s
+    let v: Vec<u8> = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b == 37u8 && i + 2u64 < bs.len() {
+            let h1: i64 = hex_digit(bs[i + 1u64])
+            let h2: i64 = hex_digit(bs[i + 2u64])
+            if h1 >= 0i64 && h2 >= 0i64 {
+                v.push((h1 * 16i64 + h2).to_u8())
+                i = i + 3u64
+                continue
+            }
+        }
+        v.push(b)
+        i = i + 1u64
+    }
+    std.text.from_utf8_lossy(v.view_of())
+}
+
+fn hex_digit(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i64() }
+    else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_i64() }
+    else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_i64() }
+    else { -1i64 }
+}
+
+pub fn validate_bucket(name: str) -> () fails { AppError } {
+    if name.is_empty() || name.len() > 63u64 {
+        fail AppError.BadRequest { msg: "bucket name must be 1..63 characters" }
+    }
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let ok: bool = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok {
+            fail AppError.BadRequest { msg: "bucket name can only contain lowercase letters, digits, dash and underscore" }
+        }
+    }
+}
+
+fn is_reserved_windows_name(segment: str) -> bool {
+    let stem_raw: str = ""
+    let dot: Option<u64> = try { .Some(std.text.find(segment, ".")?) } catch { std.NotFound { .. } => .None }
+    match dot {
+        .Some(pos) => stem_raw = segment[0u64..pos].clone(),
+        .None => stem_raw = segment.clone(),
+    }
+    let up: str = to_ascii_lower(stem_raw)
+    // trim trailing spaces and dots
+    let out: str = ""
+    let bs: [u8] = up
+    let cut: u64 = bs.len()
+    let cut_v: u64 = cut
+    while cut_v > 0u64 {
+        let c: u8 = bs[cut_v - 1u64]
+        if c == 32u8 || c == 46u8 { cut_v = cut_v - 1u64 } else { break }
+    }
+    out.push(up[0u64..cut_v])
+    out == "con" || out == "prn" || out == "aux" || out == "nul"
+        || out == "com1" || out == "com2" || out == "com3" || out == "com4" || out == "com5"
+        || out == "com6" || out == "com7" || out == "com8" || out == "com9"
+        || out == "lpt1" || out == "lpt2" || out == "lpt3" || out == "lpt4" || out == "lpt5"
+        || out == "lpt6" || out == "lpt7" || out == "lpt8" || out == "lpt9"
+}
+
+pub fn validate_object_path(path: str) -> () fails { AppError } {
+    if path.is_empty() || path.len() > 512u64 {
+        fail AppError.BadRequest { msg: "object path must be 1..512 characters" }
+    }
+    for seg_v in path.split("/") {
+        let seg: str = seg_v.clone()
+        if seg.is_empty() || seg == "." || seg == ".." {
+            fail AppError.BadRequest { msg: "invalid object path" }
+        }
+        let bs: [u8] = seg
+        for i in 0u64..bs.len() {
+            let b: u8 = bs[i]
+            let ok: bool = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 95u8 || b == 45u8
+            if !ok {
+                fail AppError.BadRequest { msg: "object path can only contain letters, digits, dot, dash and underscore" }
+            }
+        }
+        if seg.ends_with(".") || seg.ends_with(" ") || is_reserved_windows_name(seg) {
+            fail AppError.BadRequest { msg: "invalid object path" }
+        }
+    }
+}
+
+fn storage_aad(proj: ProjectCtx, bucket: str, path: str) -> str {
+    "storage:${proj.project.id}:${bucket}:${path}"
+}
+
+fn storage_root(state: AppState, proj: ProjectCtx, bucket: str) -> str {
+    "${state.config.data_dir}/storage/${proj.project.id}/${bucket}"
+}
+
+fn object_path(state: AppState, proj: ProjectCtx, bucket: str, path: str) -> str {
+    "${storage_root(state, proj, bucket)}/${path}"
+}
+
+fn storage_usage_one(usage: UsageRow) -> (i64, i64, i64, i64) {
+    (usage.total_bytes, usage.total_objects, usage.existing_bytes, usage.existing_objects)
+}
+
+fn storage_usage_pool(bucket: str, path: str) -> (i64, i64, i64, i64) needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let u: UsageRow = db_query_one<UsageRow>("SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes, COUNT(*)::bigint AS total_objects, COALESCE(SUM(size_bytes) FILTER (WHERE bucket_id = $1 AND name = $2), 0)::bigint AS existing_bytes, COUNT(*) FILTER (WHERE bucket_id = $1 AND name = $2)::bigint AS existing_objects FROM storage.objects", [sql.text(bucket), sql.text(path)])?
+    storage_usage_one(u)
+}
+
+fn storage_usage_tx(tx: u64, bucket: str, path: str) -> (i64, i64, i64, i64) needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let u: UsageRow = db_tx_query_one<UsageRow>(tx, "SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes, COUNT(*)::bigint AS total_objects, COALESCE(SUM(size_bytes) FILTER (WHERE bucket_id = $1 AND name = $2), 0)::bigint AS existing_bytes, COUNT(*) FILTER (WHERE bucket_id = $1 AND name = $2)::bigint AS existing_objects FROM storage.objects", [sql.text(bucket), sql.text(path)])?
+    storage_usage_one(u)
+}
+
+fn enforce_storage_quota(settings: ProjectSettings, usage: (i64, i64, i64, i64), new_size: i64) -> bool {
+    let (total_bytes, total_objects, existing_bytes, existing_objects) = usage
+    let projected_bytes: i64 = total_bytes - existing_bytes + new_size
+    if settings.storage_quota_bytes > 0i64 && projected_bytes > settings.storage_quota_bytes {
+        return false
+    }
+    let add_obj: i64 = if existing_objects == 0i64 { 1i64 } else { 0i64 }
+    let projected_objects: i64 = total_objects + add_obj
+    if settings.storage_max_objects > 0i64 && projected_objects > settings.storage_max_objects {
+        return false
+    }
+    true
+}
+
+fn guess_mime(path: str) -> str {
+    let name: str = path
+    let dot: Option<u64> = try { .Some(std.text.rfind(path, ".")?) } catch { std.NotFound { .. } => .None }
+    let ext: str = match dot {
+        .Some(pos) => to_ascii_lower(path[(pos + 1u64)..path.len()].clone()),
+        .None => "",
+    }
+    if ext == "txt" { return "text/plain" }
+    if ext == "html" || ext == "htm" { return "text/html" }
+    if ext == "css" { return "text/css" }
+    if ext == "js" || ext == "mjs" { return "text/javascript" }
+    if ext == "json" { return "application/json" }
+    if ext == "png" { return "image/png" }
+    if ext == "jpg" || ext == "jpeg" { return "image/jpeg" }
+    if ext == "gif" { return "image/gif" }
+    if ext == "webp" { return "image/webp" }
+    if ext == "svg" { return "image/svg+xml" }
+    if ext == "pdf" { return "application/pdf" }
+    if ext == "zip" { return "application/zip" }
+    if ext == "mp4" { return "video/mp4" }
+    if ext == "webm" { return "video/webm" }
+    if ext == "mp3" { return "audio/mpeg" }
+    if ext == "csv" { return "text/csv" }
+    if ext == "xml" { return "application/xml" }
+    if ext == "md" { return "text/markdown" }
+    if ext == "wasm" { return "application/wasm" }
+    "application/octet-stream"
+}
+
+fn is_safe_inline_mime(mime: str) -> bool {
+    let semi: Option<u64> = try { .Some(std.text.find(mime, ";")?) } catch { std.NotFound { .. } => .None }
+    let base: str = match semi {
+        .Some(pos) => mime[0u64..pos].trim().clone(),
+        .None => mime.trim().clone(),
+    }
+    base == "image/png" || base == "image/jpeg" || base == "image/gif" || base == "image/webp"
+        || base == "image/avif" || base == "image/bmp" || base == "audio/mpeg" || base == "audio/ogg"
+        || base == "video/mp4" || base == "video/webm" || base == "text/plain"
+}
+
+pub fn ensure_bucket(proj: ProjectCtx, bucket: str) -> BucketRow needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let row_opt: Option<BktDbRow> = db_query_opt<BktDbRow>("SELECT id, name, public, created_at FROM storage.buckets WHERE id = $1", [sql.text(bucket)])?
+    match row_opt {
+        .Some(r) => BucketRow { id: r.id, name: r.name, public: r.public, created_at: r.created_at },
+        .None => fail AppError.NotFound { msg: "bucket ${bucket} not found" },
+    }
+}
+
+@derive(sql.Row)
+struct BktDbRow {
+    id: str,
+    name: str,
+    public: bool,
+    created_at: str,
+}
+
+fn require_reader(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    let has_user: bool = match ctx.user_id {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_user && !(ctx.role is DbRole.Service) {
+        fail AppError.Unauthorized { msg: "missing credentials" }
+    }
+    ctx
+}
+
+pub fn h_create_bucket(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let _ = require_service(state, proj, req)?
+    let body: std.json.Value = json_body_value(req)?
+    let name: str = match jget_str(body, "name") {
+        .Some(v) => v.trim().clone(),
+        .None => fail AppError.BadRequest { msg: "name is required" },
+    }
+    validate_bucket(name)?
+    let public: bool = jget_bool(body, "public") ?? false
+    let changes: i64 = db_exec("INSERT INTO storage.buckets (id, name, public) VALUES ($1, $1, $2) ON CONFLICT (id) DO NOTHING", [sql.text(name), sql.bool(public)])?
+    if changes == 0i64 {
+        fail AppError.Conflict { msg: "bucket ${name} already exists" }
+    }
+    let root: str = storage_root(state, proj, name)
+    let mk: std.Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(root)? }
+    match mk {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "creating bucket dir" },
+    }
+    harden_dir(root.clone())
+    let _ = meta_audit(state.meta_path, "admin", "storage.create_bucket", .Some(proj.project.id.clone()), .Some(name.clone()), .None)
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(name)))
+    pairs.push(("name", jstr(name)))
+    pairs.push(("public", jbool(public)))
+    http.Response.json(201u16, jobj(move pairs))
+}
+
+pub fn h_list_buckets(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let _ = require_reader(state, proj, req)?
+    let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.name), '[]'::jsonb) FROM (SELECT id, name, public, created_at FROM storage.buckets) _rb", [])?
+    let rows: std.json.Value = parse_json_str(txt)?
+    http.Response.json(200u16, rows)
+}
+
+pub fn h_get_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let _ = require_reader(state, proj, req)?
+    validate_bucket(bucket)?
+    let txt_opt: Option<str> = db_scalar_opt<str>("SELECT to_jsonb(_rb)::text FROM (SELECT id, name, public, created_at FROM storage.buckets WHERE id = $1) _rb", [sql.text(bucket)])?
+    let txt: str = match txt_opt {
+        .Some(v) => v,
+        .None => fail AppError.NotFound { msg: "bucket ${bucket} not found" },
+    }
+    let row: std.json.Value = parse_json_str(txt)?
+    http.Response.json(200u16, row)
+}
+
+pub fn h_delete_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let _ = require_service(state, proj, req)?
+    validate_bucket(bucket)?
+    let count: i64 = db_scalar<i64>("SELECT count(*) FROM storage.objects WHERE bucket_id = $1", [sql.text(bucket)])?
+    if count > 0i64 {
+        fail AppError.Conflict { msg: "bucket is not empty; delete its objects first" }
+    }
+    let changes: i64 = db_exec("DELETE FROM storage.buckets WHERE id = $1", [sql.text(bucket)])?
+    if changes == 0i64 {
+        fail AppError.NotFound { msg: "bucket ${bucket} not found" }
+    }
+    let root: str = storage_root(state, proj, bucket)
+    let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => {} }
+    let _ = meta_audit(state.meta_path, "admin", "storage.delete_bucket", .Some(proj.project.id.clone()), .Some(bucket.clone()), .None)
+    http.Response.no_content()
+}
+
+fn bytes_to_vec(raw: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+    for i in 0u64..raw.len() {
+        v.push(raw[i])
+    }
+    v
+}
+
+pub fn h_upload(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = authenticate(state, proj, req)?
+    let has_user: bool = match ctx.user_id {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_user && !(ctx.role is DbRole.Service) {
+        fail AppError.Unauthorized { msg: "upload requires a signed-in user or a service key" }
+    }
+    validate_bucket(bucket)?
+    validate_object_path(path)?
+    let _ = ensure_bucket(proj, bucket)?
+    if !(ctx.role is DbRole.Service) {
+        let owner_row: Option<OwnerRow> = db_query_opt<OwnerRow>("SELECT owner::text AS owner FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])?
+        match owner_row {
+            .Some(ow) => {
+                if !opt_str_eq(ow.owner, ctx.user_id) {
+                    fail AppError.Forbidden { msg: "object belongs to another user" }
+                }
+            },
+            .None => {},
+        }
+    }
+    let body_bytes: [u8] = req.body_bytes()
+    let size: i64 = body_bytes.len().to_i64()
+    let limit: i64 = proj.settings.storage_max_bytes
+    if size > limit {
+        fail AppError.PayloadTooLarge
+    }
+    let usage: (i64, i64, i64, i64) = storage_usage_pool(bucket, path)?
+    if !enforce_storage_quota(proj.settings, usage, size) {
+        fail AppError.QuotaExceeded
+    }
+    let mime: str = match req.header("content-type") {
+        .Some(ct) => {
+            let semi: Option<u64> = try { .Some(std.text.find(ct, ";")?) } catch { std.NotFound { .. } => .None }
+            let base: str = match semi {
+                .Some(pos) => ct[0u64..pos].trim().clone(),
+                .None => ct.trim().clone(),
+            }
+            if base.is_empty() { guess_mime(path) } else { base }
+        },
+        .None => guess_mime(path),
+    }
+    let file_path: str = object_path(state, proj, bucket, path)
+    let slash_opt: Option<u64> = try { .Some(std.text.rfind(file_path, "/")?) } catch { std.NotFound { .. } => .None }
+    match slash_opt {
+        .Some(pos) => {
+            let parent: str = file_path[0u64..pos].clone()
+            let mk: std.Result<(), std.sys.IoError> = try { std.sys.Fs.make_dir_all(parent)? }
+            match mk {
+                .Ok(_) => {},
+                .Err(_) => fail AppError.Internal { detail: "creating storage dir" },
+            }
+        },
+        .None => {},
+    }
+    let aad: str = storage_aad(proj, bucket, path)
+    let payload: Vec<u8> = if state.config.storage_encrypt {
+        encrypt_object(state.master_key, body_bytes, aad)?
+    } else {
+        bytes_to_vec(body_bytes)
+    }
+    let tmp_uuid: str = random_uuid_v4()?
+    let temp_path: str = "${file_path}.tmp-${tmp_uuid}"
+    let wr: std.Result<(), std.sys.IoError> = try { std.sys.Fs.write(temp_path.clone(), payload)? }
+    match wr {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "writing object" },
+    }
+    let _ = fs_set_mode(temp_path.clone(), 384u32)
+    let quota_key: str = "rustbase:storage:${proj.project.id}"
+    let tx: u64 = db_begin()?
+    let _ = db_tx_scalar<i64>(tx, "SELECT count(*) FROM (SELECT pg_advisory_xact_lock(hashtext($1))) _x", [sql.text(quota_key)])?
+    let usage2: (i64, i64, i64, i64) = storage_usage_tx(tx, bucket, path)?
+    if !enforce_storage_quota(proj.settings, usage2, size) {
+        let _ = try { db_rollback(tx)? } catch { _ => {} }
+        let _ = try { std.sys.Fs.remove(temp_path)? } catch { _ => {} }
+        fail AppError.QuotaExceeded
+    }
+    let changes: i64 = if ctx.role is DbRole.Service {
+        db_tx_exec(tx, "INSERT INTO storage.objects (bucket_id, name, owner, mime_type, size_bytes) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (bucket_id, name) DO UPDATE SET owner = EXCLUDED.owner, mime_type = EXCLUDED.mime_type, size_bytes = EXCLUDED.size_bytes, updated_at = now()", [sql.text(bucket), sql.text(path), opt_text_val(ctx.user_id), sql.text(mime), sql.int(size)])?
+    } else {
+        db_tx_exec(tx, "INSERT INTO storage.objects (bucket_id, name, owner, mime_type, size_bytes) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (bucket_id, name) DO UPDATE SET mime_type = EXCLUDED.mime_type, size_bytes = EXCLUDED.size_bytes, updated_at = now() WHERE storage.objects.owner = EXCLUDED.owner", [sql.text(bucket), sql.text(path), opt_text_val(ctx.user_id), sql.text(mime), sql.int(size)])?
+    }
+    if changes == 0i64 {
+        let _ = try { db_rollback(tx)? } catch { _ => {} }
+        let _ = try { std.sys.Fs.remove(temp_path)? } catch { _ => {} }
+        fail AppError.Forbidden { msg: "object belongs to another user" }
+    }
+    db_commit(tx)?
+    let ren: std.Result<(), std.sys.IoError> = try { std.sys.Fs.rename(temp_path, file_path)? }
+    match ren {
+        .Ok(_) => {},
+        .Err(_) => {
+            db_exec_ignore("DELETE FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])
+            let _ = try { std.sys.Fs.remove(temp_path)? } catch { _ => {} }
+            fail AppError.Internal { detail: "committing object" }
+        },
+    }
+    state_storage_bytes(state, size.to_u64())
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("bucket", jstr(bucket)))
+    pairs.push(("path", jstr(path)))
+    pairs.push(("size", jint(size)))
+    pairs.push(("mime_type", jstr(mime)))
+    http.Response.json(201u16, jobj(move pairs))
+}
+
+fn read_object_checked(state: AppState, proj: ProjectCtx, bucket: str, path: str, file_path: str) -> Vec<u8> needs { std.sys.Host } fails { AppError } {
+    let root: str = storage_root(state, proj, bucket)
+    let canon_root: str = match try { std.sys.Fs.resolve(root)? } {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.NotFound { msg: "object not found" },
+    }
+    let canon_file: str = match try { std.sys.Fs.resolve(file_path)? } {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.NotFound { msg: "object not found" },
+    }
+    let prefix: str = "${canon_root}/"
+    if !canon_file.starts_with(prefix) {
+        fail AppError.NotFound { msg: "object not found" }
+    }
+    let raw: Vec<u8> = match try { std.sys.Fs.read(canon_file)? } {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.NotFound { msg: "object not found" },
+    }
+    if is_encrypted_object(raw.view_of()) {
+        let aad: str = storage_aad(proj, bucket, path)
+        return decrypt_object(state.master_key, raw.view_of(), aad)?
+    }
+    raw
+}
+
+fn basename(path: str) -> str {
+    let slash: Option<u64> = try { .Some(std.text.rfind(path, "/")?) } catch { std.NotFound { .. } => .None }
+    match slash {
+        .Some(pos) => path[(pos + 1u64)..path.len()].clone(),
+        .None => path.clone(),
+    }
+}
+
+pub fn h_download(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    validate_bucket(bucket)?
+    validate_object_path(path)?
+    let bucket_row: BucketRow = ensure_bucket(proj, bucket)?
+    let authorized: bool = bucket_row.public
+    let auth_flag: bool = authorized
+    match qget(params, "token") {
+        .Some(token) => {
+            if !auth_flag {
+                let claims_r: std.Result<StorageClaims, AppError> = try { decode_storage_token(proj.jwt_secret, token)? }
+                let claims: StorageClaims = match claims_r {
+                    .Ok(c) => c,
+                    .Err(_) => fail AppError.Unauthorized { msg: "invalid signed url" },
+                }
+                if claims.bucket != bucket || claims.path != path {
+                    fail AppError.Unauthorized { msg: "signed url does not match object" }
+                }
+                auth_flag = true
+            }
+        },
+        .None => {},
+    }
+    let ctx_opt: Option<AuthContext> = if auth_flag {
+        .None
+    } else {
+        .Some(authenticate(state, proj, req)?)
+    }
+    let row_opt: Option<ObjMetaRow> = db_query_opt<ObjMetaRow>("SELECT COALESCE(mime_type, 'application/octet-stream') AS mime_type, size_bytes, owner::text AS owner FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])?
+    let row: ObjMetaRow = match row_opt {
+        .Some(r) => r,
+        .None => fail AppError.NotFound { msg: "object ${path} not found" },
+    }
+    match ctx_opt {
+        .Some(ctx) => {
+            if !(ctx.role is DbRole.Service) {
+                let uid_opt: Option<str> = ctx.user_id
+                let uid: str = match uid_opt {
+                    .Some(u) => u,
+                    .None => fail AppError.Unauthorized { msg: "object is private; provide a token or signed url" },
+                }
+                if !opt_str_eq(row.owner, .Some(uid)) {
+                    fail AppError.NotFound { msg: "object ${path} not found" }
+                }
+            }
+        },
+        .None => {},
+    }
+    let file_path: str = object_path(state, proj, bucket, path)
+    let data: Vec<u8> = read_object_checked(state, proj, bucket, path, file_path)?
+    let filename: str = basename(path)
+    let disposition: str = if is_safe_inline_mime(row.mime_type) { "inline" } else { "attachment" }
+    let clen: str = "${row.size_bytes}"
+    let cdisp: str = "${disposition}; filename=\"${filename}\""
+    let resp: http.Response = http.Response.bytes(200u16, move data)
+    let resp2: http.Response = resp.with_header("Content-Type", row.mime_type)
+    let resp3: http.Response = resp2.with_header("Content-Length", clen)
+    let resp4: http.Response = resp3.with_header("Content-Disposition", cdisp)
+    resp4.with_header("cross-origin-resource-policy", "cross-origin")
+}
+
+pub fn h_delete_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = require_reader(state, proj, req)?
+    validate_bucket(bucket)?
+    validate_object_path(path)?
+    let _ = ensure_bucket(proj, bucket)?
+    if !(ctx.role is DbRole.Service) {
+        let owner_row: Option<OwnerRow> = db_query_opt<OwnerRow>("SELECT owner::text AS owner FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])?
+        let ow: OwnerRow = match owner_row {
+            .Some(r) => r,
+            .None => fail AppError.NotFound { msg: "object ${path} not found" },
+        }
+        if !opt_str_eq(ow.owner, ctx.user_id) {
+            fail AppError.NotFound { msg: "object ${path} not found" }
+        }
+    }
+    let changes: i64 = if ctx.role is DbRole.Service {
+        db_exec("DELETE FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])?
+    } else {
+        match ctx.user_id {
+            .Some(user_id) => db_exec("DELETE FROM storage.objects WHERE bucket_id = $1 AND name = $2 AND owner = $3", [sql.text(bucket), sql.text(path), sql.text(user_id)])?,
+            .None => fail AppError.NotFound { msg: "object ${path} not found" },
+        }
+    }
+    if changes == 0i64 {
+        fail AppError.NotFound { msg: "object ${path} not found" }
+    }
+    let file_path: str = object_path(state, proj, bucket, path)
+    let _ = try { std.sys.Fs.remove(file_path)? } catch { _ => {} }
+    http.Response.no_content()
+}
+
+fn strip_trailing_slashes(s: str) -> str {
+    let out: str = s.clone()
+    while out.ends_with("/") {
+        out = out[0u64..(out.len() - 1u64)].clone()
+    }
+    out
+}
+
+pub fn h_list_objects(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = require_reader(state, proj, req)?
+    validate_bucket(bucket)?
+    let _ = ensure_bucket(proj, bucket)?
+    let prefix: str = qget(params, "prefix") ?? ""
+    if !prefix.is_empty() {
+        let trimmed_prefix: str = strip_trailing_slashes(prefix)
+        validate_object_path(trimmed_prefix)?
+    }
+    let limit_raw: i64 = match qget(params, "limit") {
+        .Some(v) => parse_i64_opt(v) ?? 1000i64,
+        .None => 1000i64,
+    }
+    let limit: i64 = if limit_raw < 1i64 { 1i64 } else if limit_raw > 1000i64 { 1000i64 } else { limit_raw }
+    let offset_raw: i64 = match qget(params, "offset") {
+        .Some(v) => parse_i64_opt(v) ?? 0i64,
+        .None => 0i64,
+    }
+    let offset: i64 = if offset_raw < 0i64 { 0i64 } else { offset_raw }
+    let txt: str = if ctx.role is DbRole.Service {
+        db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.name), '[]'::jsonb) FROM (SELECT name, size_bytes, mime_type, created_at, updated_at FROM storage.objects WHERE bucket_id = $1 AND starts_with(name, $2) ORDER BY name LIMIT $3 OFFSET $4) _rb", [sql.text(bucket), sql.text(prefix), sql.int(limit), sql.int(offset)])?
+    } else {
+        match ctx.user_id {
+            .Some(user_id) => db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.name), '[]'::jsonb) FROM (SELECT name, size_bytes, mime_type, created_at, updated_at FROM storage.objects WHERE bucket_id = $1 AND starts_with(name, $2) AND owner = $3 ORDER BY name LIMIT $4 OFFSET $5) _rb", [sql.text(bucket), sql.text(prefix), sql.text(user_id), sql.int(limit), sql.int(offset)])?,
+            .None => fail AppError.Unauthorized { msg: "missing credentials" },
+        }
+    }
+    let rows: std.json.Value = parse_json_str(txt)?
+    http.Response.json(200u16, rows)
+}
+
+pub fn h_sign_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+    let ctx: AuthContext = require_reader(state, proj, req)?
+    validate_bucket(bucket)?
+    validate_object_path(path)?
+    let _ = ensure_bucket(proj, bucket)?
+    let owner_row: Option<OwnerRow> = db_query_opt<OwnerRow>("SELECT owner::text AS owner FROM storage.objects WHERE bucket_id = $1 AND name = $2", [sql.text(bucket), sql.text(path)])?
+    let ow: OwnerRow = match owner_row {
+        .Some(r) => r,
+        .None => fail AppError.NotFound { msg: "object ${path} not found" },
+    }
+    if !(ctx.role is DbRole.Service) && !opt_str_eq(ow.owner, ctx.user_id) {
+        fail AppError.NotFound { msg: "object ${path} not found" }
+    }
+    let body: std.json.Value = json_body_value(req)?
+    let raw_exp: i64 = jget_i64(body, "expires_in") ?? 3600i64
+    let expires_in: i64 = if raw_exp < 60i64 { 60i64 } else if raw_exp > 604800i64 { 604800i64 } else { raw_exp }
+    let exp: u64 = (std.sys.Clock.wall().ns / 1000000000i64 + expires_in).to_u64()
+    let claims: StorageClaims = StorageClaims { iss: "rustbase", aud: "storage", bucket: bucket.clone(), path: path.clone(), exp: exp }
+    let token: str = encode_storage_token(proj.jwt_secret, claims)
+    let url: str = "${state.config.public_url}/p/${proj.project.slug}/storage/v1/object/${bucket}/${path}?token=${token}"
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("signed_url", jstr(url)))
+    pairs.push(("token", jstr(token)))
+    pairs.push(("expires_in", jint(expires_in)))
+    http.Response.json(200u16, jobj(move pairs))
+}
+
+pub fn create_bucket_direct(proj: ProjectCtx, name: str, public: bool) -> std.json.Value needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    validate_bucket(name)?
+    let changes: i64 = db_exec("INSERT INTO storage.buckets (id, name, public) VALUES ($1, $1, $2) ON CONFLICT (id) DO NOTHING", [sql.text(name), sql.bool(public)])?
+    if changes == 0i64 {
+        fail AppError.Conflict { msg: "bucket ${name} already exists" }
+    }
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("id", jstr(name)))
+    pairs.push(("name", jstr(name)))
+    pairs.push(("public", jbool(public)))
+    jobj(move pairs)
+}
+
+pub fn list_buckets_direct(proj: ProjectCtx) -> std.json.Value needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.name), '[]'::jsonb) FROM (SELECT id, name, public, created_at FROM storage.buckets) _rb", [])?
+    parse_json_str(txt)?
+}
+
+pub fn remove_project_storage(state: AppState, project_id: str) needs { std.sys.Host } {
+    let root: str = "${state.config.data_dir}/storage/${project_id}"
+    let ex: bool = try { std.sys.Fs.exists(root)? } catch { _ => false }
+    if ex {
+        let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => {} }
+    }
+}
+
+pub fn object_exists(proj: ProjectCtx, bucket: str, path: str) -> bool needs { sql.Db, sql.pg.Pg } {
+    let r: std.Result<bool, AppError> = try {
+        db_scalar<bool>("SELECT EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = $1 AND name = $2)", [sql.text(bucket), sql.text(path)])?
+    }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}

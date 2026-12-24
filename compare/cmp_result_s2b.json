@@ -1,0 +1,2835 @@
+{
+ "phase": "s2b",
+ "steps": 129,
+ "diffs": 0,
+ "observations": {
+  "blood": [
+   {
+    "step": "signout",
+    "status": 204
+   },
+   {
+    "step": "get user after refresh signout",
+    "status": 200,
+    "json": {
+     "id": "<UUID>",
+     "email": "cmp1@example.com",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     },
+     "app_metadata": {}
+    }
+   },
+   {
+    "step": "rest delete no filter",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "DELETE requires at least one filter"
+     }
+    }
+   },
+   {
+    "step": "rest insert 4",
+    "status": 201,
+    "json": [
+     {
+      "id": 2,
+      "done": false,
+      "meta": {
+       "k": 1
+      },
+      "score": 10,
+      "title": "Alpha",
+      "created_at": "<TS>"
+     },
+     {
+      "id": 3,
+      "done": true,
+      "meta": {
+       "k": 2
+      },
+      "score": 20,
+      "title": "beta",
+      "created_at": "<TS>"
+     },
+     {
+      "id": 4,
+      "done": false,
+      "meta": null,
+      "score": null,
+      "title": "Gamma",
+      "created_at": "<TS>"
+     },
+     {
+      "id": 5,
+      "done": true,
+      "meta": {
+       "k": 4
+      },
+      "score": 10,
+      "title": "delta",
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "rest select cols order",
+    "status": 200,
+    "json": [
+     {
+      "id": 1,
+      "title": "admin sql"
+     },
+     {
+      "id": 2,
+      "title": "Alpha"
+     },
+     {
+      "id": 3,
+      "title": "beta"
+     },
+     {
+      "id": 4,
+      "title": "Gamma"
+     },
+     {
+      "id": 5,
+      "title": "delta"
+     }
+    ],
+    "headers": {
+     "content-range": "0-4/*"
+    }
+   },
+   {
+    "step": "rest eq bool",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest neq bool",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest gte int",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest lt int",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest lte int",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest gt int",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     }
+    ]
+   },
+   {
+    "step": "rest like",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest ilike",
+    "status": 200,
+    "json": [
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest in list",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest in ids",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest is null",
+    "status": 200,
+    "json": [
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest is true",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest combo filter",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest order desc",
+    "status": 200,
+    "json": [
+     {
+      "title": "delta"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Gamma"
+     },
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest limit offset count",
+    "status": 200,
+    "json": [
+     {
+      "id": 2
+     },
+     {
+      "id": 3
+     }
+    ],
+    "headers": {
+     "content-range": "1-2/5"
+    }
+   },
+   {
+    "step": "rest limit no count",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     },
+     {
+      "id": 2
+     }
+    ],
+    "headers": {
+     "content-range": "0-1/*"
+    }
+   },
+   {
+    "step": "rest empty offset count",
+    "status": 200,
+    "json": [],
+    "headers": {
+     "content-range": "*/5"
+    }
+   },
+   {
+    "step": "rest limit zero clamp",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ]
+   },
+   {
+    "step": "rest bad limit",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid number: abc"
+     }
+    }
+   },
+   {
+    "step": "rest bad offset",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid number: abc"
+     }
+    }
+   },
+   {
+    "step": "rest bad order dir",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid order direction: down"
+     }
+    }
+   },
+   {
+    "step": "rest bad order col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest filter no op",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter title must use operator.value syntax"
+     }
+    }
+   },
+   {
+    "step": "rest unsupported op",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "unsupported operator: foo"
+     }
+    }
+   },
+   {
+    "step": "rest unknown filter col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: missing"
+     }
+    }
+   },
+   {
+    "step": "rest in no parens",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter score=in requires a parenthesized list"
+     }
+    }
+   },
+   {
+    "step": "rest in empty",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter score=in requires at least one value"
+     }
+    }
+   },
+   {
+    "step": "rest bad is",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid is value: maybe"
+     }
+    }
+   },
+   {
+    "step": "rest select alias rejected",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column aliases are not supported"
+     }
+    }
+   },
+   {
+    "step": "rest select unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found"
+     }
+    }
+   },
+   {
+    "step": "rest missing table",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table public.nope not found"
+     }
+    }
+   },
+   {
+    "step": "rest bad table ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-name"
+     }
+    }
+   },
+   {
+    "step": "rest accept object single",
+    "status": 200,
+    "json": {
+     "id": 2,
+     "done": false,
+     "meta": {
+      "k": 1
+     },
+     "score": 10,
+     "title": "Alpha",
+     "created_at": "<TS>"
+    }
+   },
+   {
+    "step": "rest accept object multiple",
+    "status": 406,
+    "json": {
+     "error": {
+      "code": "not_acceptable",
+      "message": "multiple rows returned for a single-object request"
+     }
+    }
+   },
+   {
+    "step": "rest accept object none",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "no rows returned"
+     }
+    }
+   },
+   {
+    "step": "rest insert empty array",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest insert scalar",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rest insert empty object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "row must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest insert non-object array",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body array must contain objects"
+     }
+    }
+   },
+   {
+    "step": "rest insert unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: zzz"
+     }
+    }
+   },
+   {
+    "step": "rest insert null not null",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "a required field is missing"
+     }
+    }
+   },
+   {
+    "step": "rest insert bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest insert dup pk",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "duplicate value violates a unique constraint"
+     }
+    }
+   },
+   {
+    "step": "rest insert on_conflict",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "upsert is not supported in Phase 1; use POST to create and PATCH to update"
+     }
+    }
+   },
+   {
+    "step": "rest insert merge duplicates",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "upsert is not supported in Phase 1; use POST to create and PATCH to update"
+     }
+    }
+   },
+   {
+    "step": "rest insert minimal",
+    "status": 201
+   },
+   {
+    "step": "rest insert bulk",
+    "status": 201,
+    "json": [
+     {
+      "id": 8,
+      "done": false,
+      "meta": null,
+      "score": null,
+      "title": "bulk-a",
+      "created_at": "<TS>"
+     },
+     {
+      "id": 9,
+      "done": false,
+      "meta": null,
+      "score": null,
+      "title": "bulk-b",
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "rest patch no filter",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "PATCH requires at least one filter"
+     }
+    }
+   },
+   {
+    "step": "rest patch empty body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest patch array body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rest patch unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: zzz"
+     }
+    }
+   },
+   {
+    "step": "rest patch bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest patch valid",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest patch after",
+    "status": 200,
+    "json": [
+     {
+      "done": true,
+      "score": 20
+     }
+    ]
+   },
+   {
+    "step": "rest delete valid",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest delete in",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest delete count after",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ],
+    "headers": {
+     "content-range": "0-0/8"
+    }
+   },
+   {
+    "step": "rest no apikey",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "missing apikey or Authorization header"
+     }
+    }
+   },
+   {
+    "step": "rest empty apikey",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "rest anon key",
+    "status": 403,
+    "json": {
+     "error": {
+      "code": "forbidden",
+      "message": "permission denied"
+     }
+    }
+   },
+   {
+    "step": "rest bogus key",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "rest user jwt read",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ]
+   },
+   {
+    "step": "rest user jwt write",
+    "status": 201,
+    "json": [
+     {
+      "id": 10,
+      "done": false,
+      "meta": null,
+      "score": null,
+      "title": "by user",
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "rest user jwt minimal",
+    "status": 201
+   },
+   {
+    "step": "rpc add_nums quirk",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid SQL syntax"
+     }
+    }
+   },
+   {
+    "step": "rpc missing arg",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "missing rpc argument: b"
+     }
+    }
+   },
+   {
+    "step": "rpc non-object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "rpc body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rpc missing fn",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "function nope_fn not found"
+     }
+    }
+   },
+   {
+    "step": "rpc bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-name"
+     }
+    }
+   },
+   {
+    "step": "rpc empty object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "missing rpc argument: a"
+     }
+    }
+   },
+   {
+    "step": "storage bucket create",
+    "status": 201,
+    "json": {
+     "id": "privbucket",
+     "name": "privbucket",
+     "public": false
+    }
+   },
+   {
+    "step": "storage bucket dup",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "bucket privbucket already exists"
+     }
+    }
+   },
+   {
+    "step": "storage bucket invalid",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "bucket name can only contain lowercase letters, digits, dash and underscore"
+     }
+    }
+   },
+   {
+    "step": "storage bucket list",
+    "status": 200,
+    "json": [
+     {
+      "id": "adminbucket",
+      "name": "adminbucket",
+      "public": true,
+      "created_at": "<TS>"
+     },
+     {
+      "id": "privbucket",
+      "name": "privbucket",
+      "public": false,
+      "created_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage bucket get",
+    "status": 200,
+    "json": {
+     "id": "privbucket",
+     "name": "privbucket",
+     "public": false,
+     "created_at": "<TS>"
+    }
+   },
+   {
+    "step": "storage bucket missing",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket missingbucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage upload text",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/hello.txt",
+     "size": 11,
+     "mime_type": "text/plain"
+    }
+   },
+   {
+    "step": "storage download text",
+    "status": 200,
+    "sha": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    "len": 11,
+    "headers": {
+     "content-type": "text/plain",
+     "content-length": "11",
+     "content-disposition": "inline; filename=\"hello.txt\"",
+     "cross-origin-resource-policy": "cross-origin",
+     "cache-control": "no-store"
+    }
+   },
+   {
+    "step": "storage download missing",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/nope.txt not found"
+     }
+    }
+   },
+   {
+    "step": "storage download no creds",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "storage upload html guess",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/page.html",
+     "size": 25,
+     "mime_type": "text/html"
+    }
+   },
+   {
+    "step": "storage download html",
+    "status": 200,
+    "sha": "5c140d35dcb46a622e2cedf5ef5cc3638cdffd1c118c9331f8c84669f0b74783",
+    "len": 25,
+    "headers": {
+     "content-disposition": "attachment; filename=\"page.html\"",
+     "content-type": "text/html"
+    }
+   },
+   {
+    "step": "storage upload html charset",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/x.html",
+     "size": 8,
+     "mime_type": "text/html"
+    }
+   },
+   {
+    "step": "storage download html charset",
+    "status": 200,
+    "sha": "e31e3a8eedaa655937bfed7e66be6af1ec5b31b3850ac669dedda6c3de453c79",
+    "len": 8,
+    "headers": {
+     "content-disposition": "attachment; filename=\"x.html\"",
+     "content-type": "text/html"
+    }
+   },
+   {
+    "step": "storage upload pdf",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/f.pdf",
+     "size": 16,
+     "mime_type": "application/pdf"
+    }
+   },
+   {
+    "step": "storage download pdf",
+    "status": 200,
+    "sha": "f339b287dcaec9f11693020b8ac08d23d34118d8695acec10d05866e2b8bc9e1",
+    "len": 16,
+    "headers": {
+     "content-disposition": "attachment; filename=\"f.pdf\"",
+     "content-type": "application/pdf"
+    }
+   },
+   {
+    "step": "storage upload json",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/d.json",
+     "size": 7,
+     "mime_type": "application/json"
+    }
+   },
+   {
+    "step": "storage download json",
+    "status": 200,
+    "sha": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
+    "len": 7,
+    "headers": {
+     "content-disposition": "attachment; filename=\"d.json\"",
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "storage upload no ctype",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/bin.dat",
+     "size": 9,
+     "mime_type": "application/octet-stream"
+    }
+   },
+   {
+    "step": "storage download bin",
+    "status": 200,
+    "sha": "9731877356f0f905076ab2599539e76a9c8779543d5ee3689f29b7ee70c51ea9",
+    "len": 9,
+    "headers": {
+     "content-disposition": "attachment; filename=\"bin.dat\"",
+     "content-type": "application/octet-stream"
+    }
+   },
+   {
+    "step": "storage upload empty",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "docs/empty.txt",
+     "size": 0,
+     "mime_type": "text/plain"
+    }
+   },
+   {
+    "step": "storage traversal dotdot",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage traversal encoded",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage traversal backslash",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "object path can only contain letters, digits, dot, dash and underscore"
+     }
+    }
+   },
+   {
+    "step": "storage traversal deep",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage upload anon",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "upload requires a signed-in user or a service key"
+     }
+    }
+   },
+   {
+    "step": "storage sign",
+    "status": 200,
+    "json": {
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<STOKEN>",
+     "token": "<STOKEN>",
+     "expires_in": 60
+    }
+   },
+   {
+    "step": "storage signed download",
+    "status": 200,
+    "sha": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    "len": 11,
+    "headers": {
+     "content-type": "text/plain"
+    }
+   },
+   {
+    "step": "storage signed wrong path",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "signed url does not match object"
+     }
+    }
+   },
+   {
+    "step": "storage signed tampered",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid signed url"
+     }
+    }
+   },
+   {
+    "step": "storage signed invalid token",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid signed url"
+     }
+    }
+   },
+   {
+    "step": "storage sign clamp low",
+    "status": 200,
+    "json": {
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<STOKEN>",
+     "token": "<STOKEN>",
+     "expires_in": 60
+    }
+   },
+   {
+    "step": "storage sign clamp high",
+    "status": 200,
+    "json": {
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<JWT>",
+     "token": "<JWT>",
+     "expires_in": 604800
+    }
+   },
+   {
+    "step": "storage sign missing obj",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/nope.txt not found"
+     }
+    }
+   },
+   {
+    "step": "storage list prefix",
+    "status": 200,
+    "json": [
+     {
+      "name": "docs/bin.dat",
+      "mime_type": "application/octet-stream",
+      "created_at": "<TS>",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/d.json",
+      "mime_type": "application/json",
+      "created_at": "<TS>",
+      "size_bytes": 7,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/empty.txt",
+      "mime_type": "text/plain",
+      "created_at": "<TS>",
+      "size_bytes": 0,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/f.pdf",
+      "mime_type": "application/pdf",
+      "created_at": "<TS>",
+      "size_bytes": 16,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/hello.txt",
+      "mime_type": "text/plain",
+      "created_at": "<TS>",
+      "size_bytes": 11,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/page.html",
+      "mime_type": "text/html",
+      "created_at": "<TS>",
+      "size_bytes": 25,
+      "updated_at": "<TS>"
+     },
+     {
+      "name": "docs/x.html",
+      "mime_type": "text/html",
+      "created_at": "<TS>",
+      "size_bytes": 8,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage list limit",
+    "status": 200,
+    "json": [
+     {
+      "name": "docs/bin.dat",
+      "mime_type": "application/octet-stream",
+      "created_at": "<TS>",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage list no creds",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "storage list missing bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket nobucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage delete obj",
+    "status": 204
+   },
+   {
+    "step": "storage delete obj again",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/page.html not found"
+     }
+    }
+   },
+   {
+    "step": "storage delete obj missing bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket nobucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage user upload",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "path": "mine.txt",
+     "size": 9,
+     "mime_type": "text/plain"
+    }
+   },
+   {
+    "step": "storage user download own",
+    "status": 200,
+    "sha": "52408ce928fcece4a50261fcbb1c3a1556b12bd3ad2c32ee0fd5a8d429b46193",
+    "len": 9
+   },
+   {
+    "step": "storage svc download mine",
+    "status": 200,
+    "sha": "52408ce928fcece4a50261fcbb1c3a1556b12bd3ad2c32ee0fd5a8d429b46193",
+    "len": 9
+   },
+   {
+    "step": "storage user list",
+    "status": 200,
+    "json": [
+     {
+      "name": "mine.txt",
+      "mime_type": "text/plain",
+      "created_at": "<TS>",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage user delete",
+    "status": 204
+   },
+   {
+    "step": "storage user list after delete",
+    "status": 200,
+    "json": []
+   },
+   {
+    "step": "storage delete non-empty bucket",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "bucket is not empty; delete its objects first"
+     }
+    }
+   },
+   {
+    "step": "admin create bucket pub",
+    "status": 201,
+    "json": {
+     "id": "adminb2",
+     "name": "adminb2",
+     "public": true
+    }
+   },
+   {
+    "step": "storage public upload",
+    "status": 201,
+    "json": {
+     "bucket": "adminb2",
+     "path": "pub/readme.md",
+     "size": 4,
+     "mime_type": "text/markdown"
+    }
+   },
+   {
+    "step": "storage public download no apikey",
+    "status": 200,
+    "sha": "8a5d8b28d66ae90b5876fe0337b963d9f66ab1047f8c866ff4646b73a8a3aa41",
+    "len": 4,
+    "headers": {
+     "content-disposition": "attachment; filename=\"readme.md\"",
+     "content-type": "text/markdown"
+    }
+   },
+   {
+    "step": "storage delete pub obj",
+    "status": 204
+   },
+   {
+    "step": "storage delete empty bucket",
+    "status": 204
+   },
+   {
+    "step": "storage get deleted bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket adminb2 not found"
+     }
+    }
+   }
+  ],
+  "rust": [
+   {
+    "step": "signout",
+    "status": 204
+   },
+   {
+    "step": "get user after refresh signout",
+    "status": 200,
+    "json": {
+     "app_metadata": {},
+     "email": "cmp1@example.com",
+     "id": "<UUID>",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     }
+    }
+   },
+   {
+    "step": "rest delete no filter",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "DELETE requires at least one filter"
+     }
+    }
+   },
+   {
+    "step": "rest insert 4",
+    "status": 201,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 2,
+      "meta": {
+       "k": 1
+      },
+      "score": 10,
+      "title": "Alpha"
+     },
+     {
+      "created_at": "<TS>",
+      "done": true,
+      "id": 3,
+      "meta": {
+       "k": 2
+      },
+      "score": 20,
+      "title": "beta"
+     },
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 4,
+      "meta": null,
+      "score": null,
+      "title": "Gamma"
+     },
+     {
+      "created_at": "<TS>",
+      "done": true,
+      "id": 5,
+      "meta": {
+       "k": 4
+      },
+      "score": 10,
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest select cols order",
+    "status": 200,
+    "json": [
+     {
+      "id": 1,
+      "title": "admin sql"
+     },
+     {
+      "id": 2,
+      "title": "Alpha"
+     },
+     {
+      "id": 3,
+      "title": "beta"
+     },
+     {
+      "id": 4,
+      "title": "Gamma"
+     },
+     {
+      "id": 5,
+      "title": "delta"
+     }
+    ],
+    "headers": {
+     "content-range": "0-4/*"
+    }
+   },
+   {
+    "step": "rest eq bool",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest neq bool",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest gte int",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest lt int",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest lte int",
+    "status": 200,
+    "json": [
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest gt int",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     }
+    ]
+   },
+   {
+    "step": "rest like",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest ilike",
+    "status": 200,
+    "json": [
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest in list",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest in ids",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     },
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest is null",
+    "status": 200,
+    "json": [
+     {
+      "title": "Gamma"
+     }
+    ]
+   },
+   {
+    "step": "rest is true",
+    "status": 200,
+    "json": [
+     {
+      "title": "beta"
+     },
+     {
+      "title": "delta"
+     }
+    ]
+   },
+   {
+    "step": "rest combo filter",
+    "status": 200,
+    "json": [
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest order desc",
+    "status": 200,
+    "json": [
+     {
+      "title": "delta"
+     },
+     {
+      "title": "beta"
+     },
+     {
+      "title": "admin sql"
+     },
+     {
+      "title": "Gamma"
+     },
+     {
+      "title": "Alpha"
+     }
+    ]
+   },
+   {
+    "step": "rest limit offset count",
+    "status": 200,
+    "json": [
+     {
+      "id": 2
+     },
+     {
+      "id": 3
+     }
+    ],
+    "headers": {
+     "content-range": "1-2/5"
+    }
+   },
+   {
+    "step": "rest limit no count",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     },
+     {
+      "id": 2
+     }
+    ],
+    "headers": {
+     "content-range": "0-1/*"
+    }
+   },
+   {
+    "step": "rest empty offset count",
+    "status": 200,
+    "json": [],
+    "headers": {
+     "content-range": "*/5"
+    }
+   },
+   {
+    "step": "rest limit zero clamp",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ]
+   },
+   {
+    "step": "rest bad limit",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid number: abc"
+     }
+    }
+   },
+   {
+    "step": "rest bad offset",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid number: abc"
+     }
+    }
+   },
+   {
+    "step": "rest bad order dir",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid order direction: down"
+     }
+    }
+   },
+   {
+    "step": "rest bad order col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest filter no op",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter title must use operator.value syntax"
+     }
+    }
+   },
+   {
+    "step": "rest unsupported op",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "unsupported operator: foo"
+     }
+    }
+   },
+   {
+    "step": "rest unknown filter col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: missing"
+     }
+    }
+   },
+   {
+    "step": "rest in no parens",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter score=in requires a parenthesized list"
+     }
+    }
+   },
+   {
+    "step": "rest in empty",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "filter score=in requires at least one value"
+     }
+    }
+   },
+   {
+    "step": "rest bad is",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid is value: maybe"
+     }
+    }
+   },
+   {
+    "step": "rest select alias rejected",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column aliases are not supported"
+     }
+    }
+   },
+   {
+    "step": "rest select unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found"
+     }
+    }
+   },
+   {
+    "step": "rest missing table",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table public.nope not found"
+     }
+    }
+   },
+   {
+    "step": "rest bad table ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-name"
+     }
+    }
+   },
+   {
+    "step": "rest accept object single",
+    "status": 200,
+    "json": {
+     "created_at": "<TS>",
+     "done": false,
+     "id": 2,
+     "meta": {
+      "k": 1
+     },
+     "score": 10,
+     "title": "Alpha"
+    }
+   },
+   {
+    "step": "rest accept object multiple",
+    "status": 406,
+    "json": {
+     "error": {
+      "code": "not_acceptable",
+      "message": "multiple rows returned for a single-object request"
+     }
+    }
+   },
+   {
+    "step": "rest accept object none",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "no rows returned"
+     }
+    }
+   },
+   {
+    "step": "rest insert empty array",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest insert scalar",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rest insert empty object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "row must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest insert non-object array",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body array must contain objects"
+     }
+    }
+   },
+   {
+    "step": "rest insert unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: zzz"
+     }
+    }
+   },
+   {
+    "step": "rest insert null not null",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "a required field is missing"
+     }
+    }
+   },
+   {
+    "step": "rest insert bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest insert dup pk",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "duplicate value violates a unique constraint"
+     }
+    }
+   },
+   {
+    "step": "rest insert on_conflict",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "upsert is not supported in Phase 1; use POST to create and PATCH to update"
+     }
+    }
+   },
+   {
+    "step": "rest insert merge duplicates",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "upsert is not supported in Phase 1; use POST to create and PATCH to update"
+     }
+    }
+   },
+   {
+    "step": "rest insert minimal",
+    "status": 201
+   },
+   {
+    "step": "rest insert bulk",
+    "status": 201,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 8,
+      "meta": null,
+      "score": null,
+      "title": "bulk-a"
+     },
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 9,
+      "meta": null,
+      "score": null,
+      "title": "bulk-b"
+     }
+    ]
+   },
+   {
+    "step": "rest patch no filter",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "PATCH requires at least one filter"
+     }
+    }
+   },
+   {
+    "step": "rest patch empty body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must not be empty"
+     }
+    }
+   },
+   {
+    "step": "rest patch array body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rest patch unknown col",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "column not found: zzz"
+     }
+    }
+   },
+   {
+    "step": "rest patch bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-col"
+     }
+    }
+   },
+   {
+    "step": "rest patch valid",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest patch after",
+    "status": 200,
+    "json": [
+     {
+      "done": true,
+      "score": 20
+     }
+    ]
+   },
+   {
+    "step": "rest delete valid",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest delete in",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "table not found"
+     }
+    }
+   },
+   {
+    "step": "rest delete count after",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ],
+    "headers": {
+     "content-range": "0-0/8"
+    }
+   },
+   {
+    "step": "rest no apikey",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "missing apikey or Authorization header"
+     }
+    }
+   },
+   {
+    "step": "rest empty apikey",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "rest anon key",
+    "status": 403,
+    "json": {
+     "error": {
+      "code": "forbidden",
+      "message": "permission denied"
+     }
+    }
+   },
+   {
+    "step": "rest bogus key",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "rest user jwt read",
+    "status": 200,
+    "json": [
+     {
+      "id": 1
+     }
+    ]
+   },
+   {
+    "step": "rest user jwt write",
+    "status": 201,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "done": false,
+      "id": 10,
+      "meta": null,
+      "score": null,
+      "title": "by user"
+     }
+    ]
+   },
+   {
+    "step": "rest user jwt minimal",
+    "status": 201
+   },
+   {
+    "step": "rpc add_nums quirk",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid SQL syntax"
+     }
+    }
+   },
+   {
+    "step": "rpc missing arg",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "missing rpc argument: b"
+     }
+    }
+   },
+   {
+    "step": "rpc non-object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "rpc body must be an object"
+     }
+    }
+   },
+   {
+    "step": "rpc missing fn",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "function nope_fn not found"
+     }
+    }
+   },
+   {
+    "step": "rpc bad ident",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid identifier: bad-name"
+     }
+    }
+   },
+   {
+    "step": "rpc empty object",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "missing rpc argument: a"
+     }
+    }
+   },
+   {
+    "step": "storage bucket create",
+    "status": 201,
+    "json": {
+     "id": "privbucket",
+     "name": "privbucket",
+     "public": false
+    }
+   },
+   {
+    "step": "storage bucket dup",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "bucket privbucket already exists"
+     }
+    }
+   },
+   {
+    "step": "storage bucket invalid",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "bucket name can only contain lowercase letters, digits, dash and underscore"
+     }
+    }
+   },
+   {
+    "step": "storage bucket list",
+    "status": 200,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "id": "adminbucket",
+      "name": "adminbucket",
+      "public": true
+     },
+     {
+      "created_at": "<TS>",
+      "id": "privbucket",
+      "name": "privbucket",
+      "public": false
+     }
+    ]
+   },
+   {
+    "step": "storage bucket get",
+    "status": 200,
+    "json": {
+     "created_at": "<TS>",
+     "id": "privbucket",
+     "name": "privbucket",
+     "public": false
+    }
+   },
+   {
+    "step": "storage bucket missing",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket missingbucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage upload text",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "text/plain",
+     "path": "docs/hello.txt",
+     "size": 11
+    }
+   },
+   {
+    "step": "storage download text",
+    "status": 200,
+    "sha": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    "len": 11,
+    "headers": {
+     "content-type": "text/plain",
+     "content-length": "11",
+     "content-disposition": "inline; filename=\"hello.txt\"",
+     "cross-origin-resource-policy": "cross-origin",
+     "cache-control": "no-store"
+    }
+   },
+   {
+    "step": "storage download missing",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/nope.txt not found"
+     }
+    }
+   },
+   {
+    "step": "storage download no creds",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "storage upload html guess",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "text/html",
+     "path": "docs/page.html",
+     "size": 25
+    }
+   },
+   {
+    "step": "storage download html",
+    "status": 200,
+    "sha": "5c140d35dcb46a622e2cedf5ef5cc3638cdffd1c118c9331f8c84669f0b74783",
+    "len": 25,
+    "headers": {
+     "content-disposition": "attachment; filename=\"page.html\"",
+     "content-type": "text/html"
+    }
+   },
+   {
+    "step": "storage upload html charset",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "text/html",
+     "path": "docs/x.html",
+     "size": 8
+    }
+   },
+   {
+    "step": "storage download html charset",
+    "status": 200,
+    "sha": "e31e3a8eedaa655937bfed7e66be6af1ec5b31b3850ac669dedda6c3de453c79",
+    "len": 8,
+    "headers": {
+     "content-disposition": "attachment; filename=\"x.html\"",
+     "content-type": "text/html"
+    }
+   },
+   {
+    "step": "storage upload pdf",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "application/pdf",
+     "path": "docs/f.pdf",
+     "size": 16
+    }
+   },
+   {
+    "step": "storage download pdf",
+    "status": 200,
+    "sha": "f339b287dcaec9f11693020b8ac08d23d34118d8695acec10d05866e2b8bc9e1",
+    "len": 16,
+    "headers": {
+     "content-disposition": "attachment; filename=\"f.pdf\"",
+     "content-type": "application/pdf"
+    }
+   },
+   {
+    "step": "storage upload json",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "application/json",
+     "path": "docs/d.json",
+     "size": 7
+    }
+   },
+   {
+    "step": "storage download json",
+    "status": 200,
+    "sha": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
+    "len": 7,
+    "headers": {
+     "content-disposition": "attachment; filename=\"d.json\"",
+     "content-type": "application/json"
+    }
+   },
+   {
+    "step": "storage upload no ctype",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "application/octet-stream",
+     "path": "docs/bin.dat",
+     "size": 9
+    }
+   },
+   {
+    "step": "storage download bin",
+    "status": 200,
+    "sha": "9731877356f0f905076ab2599539e76a9c8779543d5ee3689f29b7ee70c51ea9",
+    "len": 9,
+    "headers": {
+     "content-disposition": "attachment; filename=\"bin.dat\"",
+     "content-type": "application/octet-stream"
+    }
+   },
+   {
+    "step": "storage upload empty",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "text/plain",
+     "path": "docs/empty.txt",
+     "size": 0
+    }
+   },
+   {
+    "step": "storage traversal dotdot",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage traversal encoded",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage traversal backslash",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "object path can only contain letters, digits, dot, dash and underscore"
+     }
+    }
+   },
+   {
+    "step": "storage traversal deep",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "invalid object path"
+     }
+    }
+   },
+   {
+    "step": "storage upload anon",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "upload requires a signed-in user or a service key"
+     }
+    }
+   },
+   {
+    "step": "storage sign",
+    "status": 200,
+    "json": {
+     "expires_in": 60,
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<STOKEN>",
+     "token": "<STOKEN>"
+    }
+   },
+   {
+    "step": "storage signed download",
+    "status": 200,
+    "sha": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    "len": 11,
+    "headers": {
+     "content-type": "text/plain"
+    }
+   },
+   {
+    "step": "storage signed wrong path",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "signed url does not match object"
+     }
+    }
+   },
+   {
+    "step": "storage signed tampered",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid signed url"
+     }
+    }
+   },
+   {
+    "step": "storage signed invalid token",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid signed url"
+     }
+    }
+   },
+   {
+    "step": "storage sign clamp low",
+    "status": 200,
+    "json": {
+     "expires_in": 60,
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<STOKEN>",
+     "token": "<STOKEN>"
+    }
+   },
+   {
+    "step": "storage sign clamp high",
+    "status": 200,
+    "json": {
+     "expires_in": 604800,
+     "signed_url": "<BASE>/p/<SLUG>/storage/v1/object/privbucket/docs/hello.txt?token=<JWT>",
+     "token": "<JWT>"
+    }
+   },
+   {
+    "step": "storage sign missing obj",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/nope.txt not found"
+     }
+    }
+   },
+   {
+    "step": "storage list prefix",
+    "status": 200,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "mime_type": "application/octet-stream",
+      "name": "docs/bin.dat",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "application/json",
+      "name": "docs/d.json",
+      "size_bytes": 7,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "text/plain",
+      "name": "docs/empty.txt",
+      "size_bytes": 0,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "application/pdf",
+      "name": "docs/f.pdf",
+      "size_bytes": 16,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "text/plain",
+      "name": "docs/hello.txt",
+      "size_bytes": 11,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "text/html",
+      "name": "docs/page.html",
+      "size_bytes": 25,
+      "updated_at": "<TS>"
+     },
+     {
+      "created_at": "<TS>",
+      "mime_type": "text/html",
+      "name": "docs/x.html",
+      "size_bytes": 8,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage list limit",
+    "status": 200,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "mime_type": "application/octet-stream",
+      "name": "docs/bin.dat",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage list no creds",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid api key format"
+     }
+    }
+   },
+   {
+    "step": "storage list missing bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket nobucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage delete obj",
+    "status": 204
+   },
+   {
+    "step": "storage delete obj again",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "object docs/page.html not found"
+     }
+    }
+   },
+   {
+    "step": "storage delete obj missing bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket nobucket not found"
+     }
+    }
+   },
+   {
+    "step": "storage user upload",
+    "status": 201,
+    "json": {
+     "bucket": "privbucket",
+     "mime_type": "text/plain",
+     "path": "mine.txt",
+     "size": 9
+    }
+   },
+   {
+    "step": "storage user download own",
+    "status": 200,
+    "sha": "52408ce928fcece4a50261fcbb1c3a1556b12bd3ad2c32ee0fd5a8d429b46193",
+    "len": 9
+   },
+   {
+    "step": "storage svc download mine",
+    "status": 200,
+    "sha": "52408ce928fcece4a50261fcbb1c3a1556b12bd3ad2c32ee0fd5a8d429b46193",
+    "len": 9
+   },
+   {
+    "step": "storage user list",
+    "status": 200,
+    "json": [
+     {
+      "created_at": "<TS>",
+      "mime_type": "text/plain",
+      "name": "mine.txt",
+      "size_bytes": 9,
+      "updated_at": "<TS>"
+     }
+    ]
+   },
+   {
+    "step": "storage user delete",
+    "status": 204
+   },
+   {
+    "step": "storage user list after delete",
+    "status": 200,
+    "json": []
+   },
+   {
+    "step": "storage delete non-empty bucket",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "bucket is not empty; delete its objects first"
+     }
+    }
+   },
+   {
+    "step": "admin create bucket pub",
+    "status": 201,
+    "json": {
+     "id": "adminb2",
+     "name": "adminb2",
+     "public": true
+    }
+   },
+   {
+    "step": "storage public upload",
+    "status": 201,
+    "json": {
+     "bucket": "adminb2",
+     "mime_type": "text/markdown",
+     "path": "pub/readme.md",
+     "size": 4
+    }
+   },
+   {
+    "step": "storage public download no apikey",
+    "status": 200,
+    "sha": "8a5d8b28d66ae90b5876fe0337b963d9f66ab1047f8c866ff4646b73a8a3aa41",
+    "len": 4,
+    "headers": {
+     "content-disposition": "attachment; filename=\"readme.md\"",
+     "content-type": "text/markdown"
+    }
+   },
+   {
+    "step": "storage delete pub obj",
+    "status": 204
+   },
+   {
+    "step": "storage delete empty bucket",
+    "status": 204
+   },
+   {
+    "step": "storage get deleted bucket",
+    "status": 404,
+    "json": {
+     "error": {
+      "code": "not_found",
+      "message": "bucket adminb2 not found"
+     }
+    }
+   }
+  ]
+ }
+}

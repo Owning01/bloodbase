@@ -1,0 +1,491 @@
+{
+ "phase": "s2a",
+ "steps": 20,
+ "diffs": 0,
+ "observations": {
+  "blood": [
+   {
+    "step": "auth health",
+    "status": 200,
+    "json": {
+     "status": "ok",
+     "service": "auth"
+    }
+   },
+   {
+    "step": "signup bad body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "password is required"
+     }
+    }
+   },
+   {
+    "step": "signup ok",
+    "status": 201,
+    "json": {
+     "access_token": "<JWT1>",
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "expires_in": 300,
+     "user": {
+      "id": "<UUID>",
+      "email": "cmp1@example.com",
+      "user_metadata": {
+       "tier": "free"
+      },
+      "app_metadata": {}
+     }
+    }
+   },
+   {
+    "step": "signup duplicate",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "email already registered"
+     }
+    }
+   },
+   {
+    "step": "signin wrong password",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin unknown email",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin ok",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "expires_in": 300,
+     "user": {
+      "id": "<UUID>",
+      "email": "cmp1@example.com",
+      "user_metadata": {
+       "tier": "free"
+      },
+      "app_metadata": {}
+     }
+    }
+   },
+   {
+    "step": "get user",
+    "status": 200,
+    "json": {
+     "id": "<UUID>",
+     "email": "cmp1@example.com",
+     "user_metadata": {
+      "tier": "free"
+     },
+     "app_metadata": {}
+    }
+   },
+   {
+    "step": "get user no token",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "this endpoint requires a signed-in user"
+     }
+    }
+   },
+   {
+    "step": "patch user data",
+    "status": 200,
+    "json": {
+     "id": "<UUID>",
+     "email": "cmp1@example.com",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     },
+     "app_metadata": {}
+    }
+   },
+   {
+    "step": "patch user password missing current",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "current_password is required to change the password"
+     }
+    }
+   },
+   {
+    "step": "patch user password wrong current",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "current password is incorrect"
+     }
+    }
+   },
+   {
+    "step": "patch user password weak",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "password must be at least 8 characters"
+     }
+    }
+   },
+   {
+    "step": "patch user password ok",
+    "status": 200,
+    "json": {
+     "id": "<UUID>",
+     "email": "cmp1@example.com",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     },
+     "app_metadata": {}
+    }
+   },
+   {
+    "step": "get user old token after password change",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "session was revoked; sign in again"
+     }
+    }
+   },
+   {
+    "step": "refresh old after password change",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "refresh token reused"
+     }
+    }
+   },
+   {
+    "step": "signin old password",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin new password",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "expires_in": 300,
+     "user": {
+      "id": "<UUID>",
+      "email": "cmp1@example.com",
+      "user_metadata": {
+       "n": 2,
+       "tier": "pro"
+      },
+      "app_metadata": {}
+     }
+    }
+   },
+   {
+    "step": "refresh ok",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "refresh_token": "<REF2>",
+     "token_type": "bearer",
+     "expires_in": 300,
+     "user": {
+      "id": "<UUID>",
+      "email": "cmp1@example.com",
+      "user_metadata": {
+       "n": 2,
+       "tier": "pro"
+      },
+      "app_metadata": {}
+     }
+    }
+   },
+   {
+    "step": "refresh reuse",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "refresh token reused"
+     }
+    }
+   }
+  ],
+  "rust": [
+   {
+    "step": "auth health",
+    "status": 200,
+    "json": {
+     "service": "auth",
+     "status": "ok"
+    }
+   },
+   {
+    "step": "signup bad body",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "password is required"
+     }
+    }
+   },
+   {
+    "step": "signup ok",
+    "status": 201,
+    "json": {
+     "access_token": "<JWT1>",
+     "expires_in": 300,
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "user": {
+      "app_metadata": {},
+      "email": "cmp1@example.com",
+      "id": "<UUID>",
+      "user_metadata": {
+       "tier": "free"
+      }
+     }
+    }
+   },
+   {
+    "step": "signup duplicate",
+    "status": 409,
+    "json": {
+     "error": {
+      "code": "conflict",
+      "message": "email already registered"
+     }
+    }
+   },
+   {
+    "step": "signin wrong password",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin unknown email",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin ok",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "expires_in": 300,
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "user": {
+      "app_metadata": {},
+      "email": "cmp1@example.com",
+      "id": "<UUID>",
+      "user_metadata": {
+       "tier": "free"
+      }
+     }
+    }
+   },
+   {
+    "step": "get user",
+    "status": 200,
+    "json": {
+     "app_metadata": {},
+     "email": "cmp1@example.com",
+     "id": "<UUID>",
+     "user_metadata": {
+      "tier": "free"
+     }
+    }
+   },
+   {
+    "step": "get user no token",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "this endpoint requires a signed-in user"
+     }
+    }
+   },
+   {
+    "step": "patch user data",
+    "status": 200,
+    "json": {
+     "app_metadata": {},
+     "email": "cmp1@example.com",
+     "id": "<UUID>",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     }
+    }
+   },
+   {
+    "step": "patch user password missing current",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "current_password is required to change the password"
+     }
+    }
+   },
+   {
+    "step": "patch user password wrong current",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "current password is incorrect"
+     }
+    }
+   },
+   {
+    "step": "patch user password weak",
+    "status": 400,
+    "json": {
+     "error": {
+      "code": "bad_request",
+      "message": "password must be at least 8 characters"
+     }
+    }
+   },
+   {
+    "step": "patch user password ok",
+    "status": 200,
+    "json": {
+     "app_metadata": {},
+     "email": "cmp1@example.com",
+     "id": "<UUID>",
+     "user_metadata": {
+      "n": 2,
+      "tier": "pro"
+     }
+    }
+   },
+   {
+    "step": "get user old token after password change",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "session was revoked; sign in again"
+     }
+    }
+   },
+   {
+    "step": "refresh old after password change",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "refresh token reused"
+     }
+    }
+   },
+   {
+    "step": "signin old password",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "invalid email or password"
+     }
+    }
+   },
+   {
+    "step": "signin new password",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "expires_in": 300,
+     "refresh_token": "<REF1>",
+     "token_type": "bearer",
+     "user": {
+      "app_metadata": {},
+      "email": "cmp1@example.com",
+      "id": "<UUID>",
+      "user_metadata": {
+       "n": 2,
+       "tier": "pro"
+      }
+     }
+    }
+   },
+   {
+    "step": "refresh ok",
+    "status": 200,
+    "json": {
+     "access_token": "<JWT1>",
+     "expires_in": 300,
+     "refresh_token": "<REF2>",
+     "token_type": "bearer",
+     "user": {
+      "app_metadata": {},
+      "email": "cmp1@example.com",
+      "id": "<UUID>",
+      "user_metadata": {
+       "n": 2,
+       "tier": "pro"
+      }
+     }
+    }
+   },
+   {
+    "step": "refresh reuse",
+    "status": 401,
+    "json": {
+     "error": {
+      "code": "unauthorized",
+      "message": "refresh token reused"
+     }
+    }
+   }
+  ]
+ }
+}

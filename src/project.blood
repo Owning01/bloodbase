@@ -1,0 +1,140 @@
+namespace bloodbase
+
+pub struct ProjectCtx {
+    pub project: Project,
+    pub jwt_secret: [u8; 32],
+    pub settings: ProjectSettings,
+    pub dsn: str,
+}
+
+pub fn decode_jwt_secret(master_key: [u8; 32], project: Project) -> [u8; 32] fails { AppError } {
+    let aad: str = "project:${project.id}:jwt"
+    let raw: str = decrypt(master_key, project.jwt_secret_encrypted, aad)?
+    let trimmed: str = raw.trim().clone()
+    let r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(trimmed, std.enc.Base64.Standard)
+    let bytes: Vec<u8> = match r {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "invalid jwt secret" },
+    }
+    if bytes.len() != 32u64 {
+        fail AppError.Internal { detail: "invalid jwt secret length" }
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32u64 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+pub fn project_dsn(master_key: [u8; 32], project: Project) -> str fails { AppError } {
+    let aad: str = "project:${project.id}:dsn"
+    decrypt(master_key, project.dsn_encrypted, aad)?
+}
+
+pub fn project_pg_admin_url(master_key: [u8; 32], project: Project) -> Option<str> fails { AppError } {
+    match project.pg_admin_url_encrypted {
+        .Some(enc) => {
+            let aad: str = "project:${project.id}:pgadmin"
+            .Some(decrypt(master_key, enc.clone(), aad)?)
+        },
+        .None => .None,
+    }
+}
+
+pub fn load_project_by_id(meta_path: str, master_key: [u8; 32], id: str) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+    let project: Project = match meta_get_project(meta_path, id)? {
+        .Some(p) => p,
+        .None => fail AppError.NotFound { msg: "project ${id} not found" },
+    }
+    if project.status != "active" {
+        fail AppError.Upstream { msg: "project ${project.slug} is ${project.status}" }
+    }
+    let dsn: str = project_dsn(master_key, project)?
+    let jwt_secret: [u8; 32] = decode_jwt_secret(master_key, project)?
+    let settings: ProjectSettings = project.settings()
+    ProjectCtx { project, jwt_secret, settings, dsn }
+}
+
+pub fn load_project_by_slug(meta_path: str, master_key: [u8; 32], slug: str) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+    let project: Project = match meta_get_project_by_slug(meta_path, slug)? {
+        .Some(p) => p,
+        .None => fail AppError.NotFound { msg: "project ${slug} not found" },
+    }
+    if project.status != "active" {
+        fail AppError.Upstream { msg: "project ${project.slug} is ${project.status}" }
+    }
+    let dsn: str = project_dsn(master_key, project)?
+    let jwt_secret: [u8; 32] = decode_jwt_secret(master_key, project)?
+    let settings: ProjectSettings = project.settings()
+    ProjectCtx { project, jwt_secret, settings, dsn }
+}
+
+pub fn project_open_pool(dsn: str) -> sql.pg.Pool fails { AppError } {
+    let r: std.Result<sql.pg.Pool, sql.Error> = try { sql.pg.Pool.open_url(dsn)? }
+    match r {
+        .Ok(p) => p,
+        .Err(_) => fail AppError.Upstream { msg: "project database is unavailable" },
+    }
+}
+
+pub fn project_close_pool(move pool: sql.pg.Pool) needs { std.sys.Host } {
+    sql.pg.Pool.close(move pool)
+}
+
+pub fn claims_json_opt(c: Option<Claims>) -> str {
+    match c {
+        .Some(cl) => {
+            let owned: Claims = Claims {
+                iss: cl.iss.clone(),
+                aud: cl.aud.clone(),
+                sub: cl.sub.clone(),
+                email: cl.email.clone(),
+                role: cl.role.clone(),
+                project_id: cl.project_id.clone(),
+                app_metadata: cl.app_metadata.clone(),
+                user_metadata: cl.user_metadata.clone(),
+                iat: cl.iat,
+                exp: cl.exp,
+                ver: cl.ver,
+            }
+            Claims.to_json(owned).encode()
+        },
+        .None => "{}",
+    }
+}
+
+pub fn tx_set_context(tx_id: u64, slug: str, ctx: AuthContext) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let role: str = DbRole.db_role(ctx.role, slug)
+    let role_i: str = quote_ident(role)
+    let _ = db_tx_exec(tx_id, "SET LOCAL ROLE ${role_i}", [])?
+    let _ = db_tx_exec(tx_id, "SET LOCAL search_path = public, auth, storage", [])?
+    let _ = db_tx_exec(tx_id, "SET LOCAL statement_timeout = '15s'", [])?
+    let claims_json: str = claims_json_opt(ctx.claims)
+    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claims', $1, true)", [sql.text(claims_json)])?
+    let sub: str = match ctx.user_id {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.sub', $1, true)", [sql.text(sub)])?
+    let rstr: str = ctx.role.as_str()
+    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.role', $1, true)", [sql.text(rstr)])?
+    let email: str = match ctx.email {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.email', $1, true)", [sql.text(email)])?
+}
+
+pub fn tx_begin_service() -> u64 needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let tx: u64 = db_begin()?
+    let _ = db_tx_exec(tx, "SET LOCAL statement_timeout = '30s'", [])?
+    tx
+}
+
+pub fn tx_finish_ok(tx: u64) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    db_commit(tx)?
+}
+
+pub fn tx_finish_err(tx: u64) needs { sql.Db, sql.pg.Pg } {
+    let _ = try { db_rollback(tx)? } catch { _ => {} }
+}

@@ -1,0 +1,426 @@
+namespace bloodbase
+
+/// ChaCha20-Poly1305 helpers matching RustBase's crypto module byte-for-byte.
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { AppError } {
+    let r: std.Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(n)
+    match r {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "os random failed" },
+    }
+}
+
+pub fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { AppError } {
+    let b: Vec<u8> = random_bytes(bytes)?
+    std.enc.hex_str(b)
+}
+
+pub fn random_key32() -> [u8; 32] needs { std.sys.Random } fails { AppError } {
+    let b: Vec<u8> = random_bytes(32u64)?
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32u64 {
+        out[i] = b[i]
+    }
+    out
+}
+
+pub fn encode_master_key(key: [u8; 32]) -> str {
+    std.enc.base64_str(key, std.enc.Base64.Standard)
+}
+
+pub fn decode_master_key(raw: str) -> [u8; 32] fails { AppError } {
+    let text: str = raw.trim().clone()
+    let r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(text, std.enc.Base64.Standard)
+    let bytes: Vec<u8> = match r {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "master key is not valid base64" },
+    }
+    if bytes.len() != 32u64 {
+        fail AppError.Internal { detail: "master key must decode to 32 bytes" }
+    }
+    let key: [u8; 32] = [0; 32]
+    for i in 0u64..32u64 {
+        key[i] = bytes[i]
+    }
+    key
+}
+
+fn nonce12(rb: Vec<u8>) -> [u8; 12] {
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0u64..12u64 {
+        nonce[i] = rb[i]
+    }
+    nonce
+}
+
+pub fn encrypt(key: [u8; 32], plaintext: str, aad: str) -> str needs { std.sys.Random } fails { AppError } {
+    let nonce: [u8; 12] = nonce12(random_bytes(12u64)?)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rs: std.Result<(), std.crypto.AeadSealError> = try {
+        std.crypto.chacha20_poly1305_seal(key, nonce, aad, plaintext, mut out)?
+    }
+    match rs {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "encrypt failed" },
+    }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    all.push_bytes(nonce)
+    all.push_bytes(out.view_of())
+    std.enc.base64_str(all.view_of(), std.enc.Base64.Standard)
+}
+
+pub fn decrypt(key: [u8; 32], encoded: str, aad: str) -> str fails { AppError } {
+    let r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(encoded, std.enc.Base64.Standard)
+    let raw: Vec<u8> = match r {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "ciphertext is not valid base64" },
+    }
+    if raw.len() < 13u64 {
+        fail AppError.Internal { detail: "ciphertext is too short" }
+    }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0u64..12u64 {
+        nonce[i] = raw[i]
+    }
+    let sealed: [u8] = raw[12..raw.len()]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ro: std.Result<(), std.crypto.AeadOpenError> = try {
+        std.crypto.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
+    }
+    match ro {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "decrypt failed" },
+    }
+    let pr: std.Result<str, std.Malformed> = try std.bytes.to_str(out.view_of())
+    match pr {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "plaintext is not UTF-8" },
+    }
+}
+
+pub fn storage_key(key: [u8; 32]) -> [u8; 32] {
+    let inp: std.bytes.Bytes = std.bytes.Bytes.new()
+    inp.push_str("rustbase storage object v1")
+    inp.push_bytes(key)
+    std.crypto.sha256(inp.view_of())
+}
+
+pub fn encrypt_object(key: [u8; 32], plaintext: [u8], aad: str) -> Vec<u8> needs { std.sys.Random } fails { AppError } {
+    let skey: [u8; 32] = storage_key(key)
+    let nonce: [u8; 12] = nonce12(random_bytes(12u64)?)
+    let sealed: std.bytes.Bytes = std.bytes.Bytes.new()
+    let rs: std.Result<(), std.crypto.AeadSealError> = try {
+        std.crypto.chacha20_poly1305_seal(skey, nonce, aad, plaintext, mut sealed)?
+    }
+    match rs {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "encrypt object failed" },
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(b"RBO1")
+    out.push_bytes(nonce)
+    out.push_bytes(sealed.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn is_encrypted_object(raw: [u8]) -> bool {
+    raw.len() >= 4u64 && raw[0] == 82u8 && raw[1] == 66u8 && raw[2] == 79u8 && raw[3] == 49u8
+}
+
+pub fn decrypt_object(key: [u8; 32], raw: [u8], aad: str) -> Vec<u8> fails { AppError } {
+    if !is_encrypted_object(raw) {
+        fail AppError.Internal { detail: "object is not encrypted" }
+    }
+    if raw.len() < 4u64 + 12u64 + 16u64 {
+        fail AppError.Internal { detail: "encrypted object is too short" }
+    }
+    let skey: [u8; 32] = storage_key(key)
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0u64..12u64 {
+        nonce[i] = raw[4u64 + i]
+    }
+    let sealed: [u8] = raw[16..raw.len()]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ro: std.Result<(), std.crypto.AeadOpenError> = try {
+        std.crypto.chacha20_poly1305_open(skey, nonce, aad, sealed, mut out)?
+    }
+    match ro {
+        .Ok(_) => {},
+        .Err(_) => fail AppError.Internal { detail: "decrypt object failed" },
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn sha256_hex(value: str) -> str {
+    let d: [u8; 32] = std.crypto.sha256(value)
+    std.enc.hex_str(d)
+}
+
+pub struct GeneratedApiKey {
+    pub full: str,
+    pub key_id: str,
+    pub secret_hash: str,
+}
+
+pub fn generate_api_key() -> GeneratedApiKey needs { std.sys.Random } fails { AppError } {
+    let key_id: str = random_hex(6u64)?
+    let secret: str = random_hex(32u64)?
+    let full: str = "rb_${key_id}_${secret}"
+    GeneratedApiKey { full, key_id, secret_hash: sha256_hex(secret) }
+}
+
+fn is_hex_char(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+}
+
+pub fn parse_api_key(value: str) -> Option<(str, str)> {
+    if !value.starts_with("rb_") {
+        return .None
+    }
+    let rest: str = value[3u64..value.len()]
+    let us: u64 = try { std.text.find(rest, "_")? } catch { std.NotFound { .. } => return .None }
+    let key_id: str = rest[0u64..us].clone()
+    let secret: str = rest[(us + 1u64)..rest.len()].clone()
+    if key_id.len() != 12u64 || secret.len() != 64u64 {
+        return .None
+    }
+    let kb: [u8] = key_id
+    for i in 0u64..kb.len() {
+        if !is_hex_char(kb[i]) { return .None }
+    }
+    let sb: [u8] = secret
+    for i in 0u64..sb.len() {
+        if !is_hex_char(sb[i]) { return .None }
+    }
+    .Some((key_id, secret))
+}
+
+pub fn hash_password(password: str) -> str needs { std.sys.Random } fails { AppError } {
+    let salt: Vec<u8> = random_bytes(16u64)?
+    let r: std.Result<Vec<u8>, std.crypto.Argon2Error> = try {
+        std.crypto.argon2id(password, salt, 19456u32, 2u32, 1u32, 32u64)?
+    }
+    let hash: Vec<u8> = match r {
+        .Ok(v) => v,
+        .Err(_) => fail AppError.Internal { detail: "password hash failed" },
+    }
+    let salt_b64: str = std.enc.base64_str(salt, std.enc.Base64.StandardNoPad)
+    let hash_b64: str = std.enc.base64_str(hash, std.enc.Base64.StandardNoPad)
+    let out: str = "$$argon2id$$v=19$$m=19456,t=2,p=1$$"
+    out.push(salt_b64)
+    out.push("$$")
+    out.push(hash_b64)
+    out
+}
+
+fn parse_u32_opt(s: str) -> Option<u32> {
+    let v: u64 = try { std.text.parse_u64(s)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if v <= 4294967295u64 { .Some(v.to_u32()) } else { .None }
+}
+
+pub fn verify_password(password: str, hash: str) -> bool {
+    let parts: Vec<str> = hash.split("$")
+    if parts.len() != 6u64 {
+        return false
+    }
+    if parts[1] != "argon2id" || parts[2] != "v=19" {
+        return false
+    }
+    let m: u32 = 0u32
+    let t: u32 = 0u32
+    let p: u32 = 0u32
+    for item in parts[3].split(",") {
+        if item.starts_with("m=") {
+            m = parse_u32_opt(item[2u64..item.len()]) ?? 0u32
+        } else if item.starts_with("t=") {
+            t = parse_u32_opt(item[2u64..item.len()]) ?? 0u32
+        } else if item.starts_with("p=") {
+            p = parse_u32_opt(item[2u64..item.len()]) ?? 0u32
+        }
+    }
+    if m == 0u32 || t == 0u32 || p == 0u32 {
+        return false
+    }
+    let salt_r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec_with(parts[4], .Standard, .Lenient)
+    let salt: Vec<u8> = match salt_r { .Ok(v) => v, .Err(_) => return false }
+    let hash_r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec_with(parts[5], .Standard, .Lenient)
+    let expected: Vec<u8> = match hash_r { .Ok(v) => v, .Err(_) => return false }
+    if expected.len() < 4u64 || expected.len() > 128u64 || salt.len() < 8u64 {
+        return false
+    }
+    let r: std.Result<Vec<u8>, std.crypto.Argon2Error> = try {
+        std.crypto.argon2id(password, salt, m, t, p, expected.len())?
+    }
+    let computed: Vec<u8> = match r { .Ok(v) => v, .Err(_) => return false }
+    std.crypto.ct_eq(computed, expected)
+}
+
+pub fn dummy_verify(password: str) -> bool needs { std.sys.Random } {
+    let h: str = hash_password("rustbase-dummy-password") ?? ""
+    if h.len() == 0u64 { return false }
+    verify_password(password, h)
+}
+
+fn b64url_encode(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad)
+}
+
+fn b64url_decode(s: str) -> Option<Vec<u8>> {
+    let r: std.Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(s, std.enc.Base64.UrlNoPad)
+    match r { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+fn now_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000i64
+}
+
+fn sign_hs256(secret: [u8; 32], signing_input: str) -> str {
+    let mac: [u8; 32] = std.crypto.hmac_sha256(secret, signing_input)
+    b64url_encode(mac)
+}
+
+pub fn encode_access_token(secret: [u8; 32], move claims: Claims) -> str {
+    let hb: str = b64url_encode(std.bytes.of_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))
+    let pb: str = b64url_encode(std.bytes.of_str(Claims.to_json(move claims).encode()))
+    let input: str = "${hb}.${pb}"
+    let sig: str = sign_hs256(secret, input)
+    "${input}.${sig}"
+}
+
+pub fn encode_storage_token(secret: [u8; 32], move claims: StorageClaims) -> str {
+    let hb: str = b64url_encode(std.bytes.of_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))
+    let pb: str = b64url_encode(std.bytes.of_str(StorageClaims.to_json(move claims).encode()))
+    let input: str = "${hb}.${pb}"
+    let sig: str = sign_hs256(secret, input)
+    "${input}.${sig}"
+}
+
+priv struct JwtParts {
+    payload: std.json.Value,
+}
+
+fn decode_and_verify(secret: [u8; 32], token: str) -> JwtParts fails { AppError } {
+    let parts: Vec<str> = token.split(".")
+    if parts.len() != 3u64 {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let hb: str = parts[0]
+    let pb: str = parts[1]
+    let sb: str = parts[2]
+    let sig: Vec<u8> = b64url_decode(sb) ?? {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    if sig.len() != 32u64 {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let input: str = "${hb}.${pb}"
+    let expected: [u8; 32] = std.crypto.hmac_sha256(secret, input)
+    if !std.crypto.ct_eq(expected, sig) {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let header_bytes: Vec<u8> = b64url_decode(hb) ?? {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let hr: std.Result<std.json.Value, std.json.Bad> = try std.json.Value.parse_bytes(header_bytes)
+    let header: std.json.Value = match hr { .Ok(v) => v, .Err(_) => fail AppError.Unauthorized { msg: "invalid token" } }
+    let alg: str = jget_str(header, "alg") ?? ""
+    if alg != "HS256" {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let payload_bytes: Vec<u8> = b64url_decode(pb) ?? {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let pr: std.Result<std.json.Value, std.json.Bad> = try std.json.Value.parse_bytes(payload_bytes)
+    let payload: std.json.Value = match pr { .Ok(v) => v, .Err(_) => fail AppError.Unauthorized { msg: "invalid token" } }
+    JwtParts { payload }
+}
+
+pub fn decode_access_token(secret: [u8; 32], token: str) -> Claims needs { std.sys.Clock } fails { AppError } {
+    let parts: JwtParts = decode_and_verify(secret, token)?
+    let p: std.json.Value = parts.payload
+    let iss: str = jget_str(p, "iss") ?? ""
+    let aud: str = jget_str(p, "aud") ?? ""
+    if iss != "rustbase" || aud != "authenticated" {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let exp: i64 = jget_i64(p, "exp") ?? 0i64
+    if exp + 30i64 < now_secs() {
+        fail AppError.Unauthorized { msg: "token expired" }
+    }
+    let sub: str = jget_str(p, "sub") ?? ""
+    let email: str = jget_str(p, "email") ?? ""
+    let role: str = jget_str(p, "role") ?? ""
+    let project_id: str = jget_str(p, "project_id") ?? ""
+    let iat: i64 = jget_i64(p, "iat") ?? 0i64
+    let ver: i64 = jget_i64(p, "ver") ?? 0i64
+    let app_metadata: std.json.Value = jget(p, "app_metadata")
+    let user_metadata: std.json.Value = jget(p, "user_metadata")
+    Claims {
+        iss, aud, sub, email, role, project_id,
+        app_metadata, user_metadata,
+        iat: iat.to_u64(), exp: exp.to_u64(), ver,
+    }
+}
+
+pub fn decode_storage_token(secret: [u8; 32], token: str) -> StorageClaims needs { std.sys.Clock } fails { AppError } {
+    let parts: JwtParts = decode_and_verify(secret, token)?
+    let p: std.json.Value = parts.payload
+    let iss: str = jget_str(p, "iss") ?? ""
+    let aud: str = jget_str(p, "aud") ?? ""
+    if iss != "rustbase" || aud != "storage" {
+        fail AppError.Unauthorized { msg: "invalid token" }
+    }
+    let exp: i64 = jget_i64(p, "exp") ?? 0i64
+    if exp + 10i64 < now_secs() {
+        fail AppError.Unauthorized { msg: "token expired" }
+    }
+    let bucket: str = jget_str(p, "bucket") ?? ""
+    let path: str = jget_str(p, "path") ?? ""
+    StorageClaims { iss, aud, bucket, path, exp: exp.to_u64() }
+}
+
+
+pub fn random_uuid_v4() -> str needs { std.sys.Random } fails { AppError } {
+    let b: Vec<u8> = random_bytes(16u64)?
+    b[6u64] = (b[6u64] & 0x0fu8) | 0x40u8
+    b[8u64] = (b[8u64] & 0x3fu8) | 0x80u8
+    let hx: str = std.enc.hex_str(b)
+    let out: str = ""
+    out.push(hx[0u64..8u64])
+    out.push("-")
+    out.push(hx[8u64..12u64])
+    out.push("-")
+    out.push(hx[12u64..16u64])
+    out.push("-")
+    out.push(hx[16u64..20u64])
+    out.push("-")
+    out.push(hx[20u64..32u64])
+    out
+}
+
+test "crypto roundtrips" {
+    provide { std.sys.Host } {
+        let key: [u8; 32] = random_key32()?
+        let enc: str = encrypt(key, "postgres://user:pass@host/db", "id:dsn")?
+        assert decrypt(key, enc, "id:dsn")? == "postgres://user:pass@host/db"
+        let wrong: std.Result<str, AppError> = try decrypt(key, enc, "other")
+        assert wrong.is_err()
+        let blob: [u8] = [0u8, 1u8, 2u8, 255u8]
+        let eo: Vec<u8> = encrypt_object(key, blob, "proj/bucket/file")?
+        assert is_encrypted_object(eo)
+        let dobj: Vec<u8> = decrypt_object(key, eo, "proj/bucket/file")?
+        assert std.crypto.ct_eq(dobj, blob)
+        assert !is_encrypted_object(b"plain")
+        let gk = generate_api_key()?
+        let parsed = parse_api_key(gk.full) ?? ("", "")
+        assert parsed.0 == gk.key_id
+        assert sha256_hex(parsed.1) == gk.secret_hash
+        let ph: str = hash_password("super-secret")?
+        assert ph.starts_with("$$argon2id$$v=19$$m=19456,t=2,p=1$$")
+        assert verify_password("super-secret", ph)
+        assert !verify_password("wrong", ph)
+        assert !verify_password("super-secret", "garbage")
+    }
+}

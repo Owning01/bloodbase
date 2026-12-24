@@ -1,0 +1,322 @@
+namespace bloodbase
+
+fn cli_say(s: str) needs { std.sys.Stdio } {
+    let out: str = s.clone()
+    out.push("\n")
+    let _w: () = try {
+        std.sys.Stdio.write_out(out)?
+    } catch {
+        _ => (),
+    }
+}
+
+fn cli_err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+fn cli_error_text(e: AppError) -> str {
+    match e {
+        AppError.Internal { detail } => detail.clone(),
+        AppError.BadRequest { msg } => msg.clone(),
+        AppError.Unauthorized { msg } => msg.clone(),
+        AppError.Forbidden { msg } => msg.clone(),
+        AppError.NotFound { msg } => msg.clone(),
+        AppError.Conflict { msg } => msg.clone(),
+        AppError.NotAcceptable { msg } => msg.clone(),
+        AppError.PayloadTooLarge => "payload too large".clone(),
+        AppError.QuotaExceeded => "storage quota exceeded".clone(),
+        AppError.RateLimited => "rate limited".clone(),
+        AppError.Upstream { msg } => "upstream error: ${msg}",
+        AppError.PlainText { status: _, msg } => msg.clone(),
+    }
+}
+
+fn cli_meta_check(meta_path: str) -> () needs { std.sys.Host } fails { AppError } {
+    meta_init(meta_path)?
+    meta_health(meta_path)?
+}
+
+fn cli_help() needs { std.sys.Stdio } {
+    cli_say("Backend autoalojado en Blood para administrar bases PostgreSQL")
+    cli_say("")
+    cli_say("Usage: rustbase [COMMAND]")
+    cli_say("")
+    cli_say("Commands:")
+    cli_say("  serve    Arranca el servidor HTTP")
+    cli_say("  doctor   Diagnostica configuracion, metadatos y PostgreSQL")
+    cli_say("  gen-key  Genera una master key en base64")
+    cli_say("  token    Imprime el token de administracion")
+    cli_say("  mcp      Proxy stdio hacia el endpoint MCP")
+    cli_say("  version  Muestra la version")
+    cli_say("  help     Muestra esta ayuda")
+}
+
+fn cli_version() -> u8 needs { std.sys.Stdio } {
+    cli_say("rustbase 0.1.0")
+    0u8
+}
+
+fn cli_gen_key() -> u8 needs { std.sys.Host, std.sys.Stdio } {
+    let kr: std.Result<[u8; 32], AppError> = try { .Ok(random_key32()?) } catch { e => .Err(move e) }
+    match kr {
+        .Ok(key) => {
+            cli_say(encode_master_key(key))
+            0u8
+        },
+        .Err(e) => {
+            cli_err("error: ${cli_error_text(e)}")
+            1u8
+        },
+    }
+}
+
+fn cli_token() -> u8 needs { std.sys.Host, std.sys.Stdio } {
+    let cr: std.Result<Config, AppError> = try { .Ok(Config.load()?) } catch { e => .Err(move e) }
+    match cr {
+        .Ok(config) => {
+            cli_say(config.admin_token)
+            0u8
+        },
+        .Err(e) => {
+            cli_err("error: ${cli_error_text(e)}")
+            1u8
+        },
+    }
+}
+
+fn cli_doctor() -> u8 needs { std.sys.Host, std.sys.Stdio } {
+    cli_say("rustbase doctor")
+    let cr: std.Result<Config, AppError> = try { .Ok(Config.load()?) } catch { e => .Err(move e) }
+    let config: Config = match cr {
+        .Ok(c) => c,
+        .Err(e) => {
+            cli_say("config: FAIL (${cli_error_text(e)})")
+            return 0u8
+        },
+    }
+    cli_say("bind: ${config.bind_raw}")
+    cli_say("public_url: ${config.public_url}")
+    cli_say("data_dir: ${config.data_dir}")
+    cli_say("meta_path: ${config.meta_path}")
+    let admin_src: str = if std.sys.Env.var("RUSTBASE_ADMIN_TOKEN") is .Some(_) { "env".clone() } else { "file".clone() }
+    cli_say("admin_token: ${admin_src}")
+    let key_src: str = if std.sys.Env.var("RUSTBASE_MASTER_KEY") is .Some(_) { "env".clone() } else { "file".clone() }
+    cli_say("master_key: ${key_src}")
+
+    let mr: std.Result<(), AppError> = try { .Ok(cli_meta_check(config.meta_path)?) } catch { e => .Err(move e) }
+    match mr {
+        .Ok(_) => cli_say("meta: OK"),
+        .Err(e) => cli_say("meta: FAIL (${cli_error_text(e)})"),
+    }
+
+    match config.pg_admin_url.clone() {
+        .Some(dsn) => {
+            let pr: std.Result<str, AppError> = try { .Ok(provision_test_connection(dsn)?) } catch { e => .Err(move e) }
+            match pr {
+                .Ok(info) => cli_say("postgres: OK (${info})"),
+                .Err(e) => cli_say("postgres: FAIL (${cli_error_text(e)})"),
+            }
+        },
+        .None => cli_say("postgres: SKIP (PG_ADMIN_URL no definido)"),
+    }
+
+    let storage: str = "${config.data_dir}/storage"
+    let sr: std.Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.make_dir_all(storage.clone())?) } catch { e => .Err(move e) }
+    match sr {
+        .Ok(_) => cli_say("storage: OK (${storage})"),
+        .Err(e) => cli_say("storage: FAIL (${std.text.show(e)})"),
+    }
+    0u8
+}
+
+fn cli_trim_end_slashes(s: str) -> str {
+    let bs: [u8] = s
+    let end: u64 = bs.len()
+    while end > 0u64 && bs[end - 1u64] == 47u8 {
+        end = end - 1u64
+    }
+    s[0u64..end].clone()
+}
+
+fn cli_env_trimmed(key: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(raw) => {
+            let t: str = raw.trim().clone()
+            if t.is_empty() { .None } else { .Some(t) }
+        },
+        .None => .None,
+    }
+}
+
+fn cli_stdin_buf_len(buf: std.bytes.Bytes) -> u64 {
+    buf.len()
+}
+
+fn cli_mcp_emit_error(message: str) needs { std.sys.Stdio } {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("jsonrpc", jstr("2.0")))
+    pairs.push(("id", jnull()))
+    let ep: Vec<(str, std.json.Value)> = Vec.new()
+    ep.push(("code", jint(-32603i64)))
+    ep.push(("message", jstr(message.clone())))
+    pairs.push(("error", jobj(move ep)))
+    cli_say(jobj(move pairs).encode())
+}
+
+fn cli_mcp_send(url: str, token: str, line: str) -> () needs { std.sys.Host, std.sys.Stdio, http.Client } {
+    let headers: Vec<(str, str)> = Vec.new()
+    headers.push(("content-type".clone(), "application/json".clone()))
+    let to: http.ClientTimeout = http.ClientTimeout {
+        connect_ms: 120000u64,
+        headers_ms: 120000u64,
+        total_ms: 120000u64,
+        idle_ms: 120000u64,
+    }
+    let opts: http.RequestOptions = http.RequestOptions {
+        bearer: .Some(token.clone()),
+        headers: headers,
+        timeout: .Some(to),
+        max_response_bytes: .None,
+    }
+    let body: http.ClientBody = http.ClientBody.Text { data: line.clone() }
+    let rr: std.Result<http.ClientResponse, http.ClientError> = try { .Ok(http.Client.post(url, move body, opts)?) } catch { e => .Err(move e) }
+    match rr {
+        .Ok(resp) => {
+            let text: str = std.text.from_utf8_lossy(resp.body)
+            if text.is_empty() {
+                if resp.status < 200u16 || resp.status >= 300u16 {
+                    cli_mcp_emit_error("HTTP ${resp.status}")
+                }
+            } else {
+                cli_say(text)
+            }
+        },
+        .Err(err) => {
+            cli_mcp_emit_error(http.ClientError.describe(err))
+        },
+    }
+}
+
+fn cli_mcp() -> u8 needs { std.sys.Host, std.sys.Stdio, std.tasks.Tasks } {
+    let public_url: str = match cli_env_trimmed("RUSTBASE_PUBLIC_URL") {
+        .Some(v) => v,
+        .None => "http://127.0.0.1:8080".clone(),
+    }
+    let token: str = match cli_env_trimmed("RUSTBASE_MCP_TOKEN") {
+        .Some(v) => v,
+        .None => {
+            let cr: std.Result<Config, AppError> = try { .Ok(Config.load()?) } catch { e => .Err(move e) }
+            match cr {
+                .Ok(c) => c.admin_token,
+                .Err(e) => {
+                    cli_err("error: ${cli_error_text(e)}")
+                    return 1u8
+                },
+            }
+        },
+    }
+    let base: str = cli_trim_end_slashes(public_url.clone())
+    let url: str = "${base}/mcp"
+    cli_err("rustbase mcp proxy -> ${url}")
+    provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let eof: bool = false
+        while !eof {
+            let nr: std.Result<u64, std.sys.IoError> = try { .Ok(std.sys.Stdio.read_in(mut buf)?) } catch { e => .Err(move e) }
+            let n: u64 = match nr {
+                .Ok(v) => v,
+                .Err(_) => 0u64,
+            }
+            if n == 0u64 {
+                eof = true
+            }
+            let go: bool = true
+            while go {
+                let view: [u8] = buf.view_of()
+                let len: u64 = view.len
+                let nl: u64 = std.bytes.find_byte(view, 0u64, len, 10u8)
+                if nl >= len {
+                    go = false
+                } else {
+                    let raw_line: [u8] = view[0u64..nl]
+                    let line: str = std.text.from_utf8_lossy(raw_line).trim().clone()
+                    buf.consume(nl + 1u64)
+                    if !line.is_empty() {
+                        cli_mcp_send(url.clone(), token.clone(), line)
+                    }
+                }
+            }
+        }
+        if buf.len() > 0u64 {
+            let tail: str = std.text.from_utf8_lossy(buf.view_of()).trim().clone()
+            if !tail.is_empty() {
+                cli_mcp_send(url.clone(), token.clone(), tail)
+            }
+        }
+    }
+    0u8
+}
+
+fn cli_serve() -> u8 needs { std.sys.Host, std.tasks.Tasks, std.sys.Stdio } {
+    let cr: std.Result<Config, AppError> = try { .Ok(Config.load()?) } catch { e => .Err(move e) }
+    let config: Config = match cr {
+        .Ok(c) => c,
+        .Err(e) => {
+            cli_err("error: ${cli_error_text(e)}")
+            return 1u8
+        },
+    }
+    let mr: std.Result<(), AppError> = try { .Ok(meta_init(config.meta_path)?) } catch { e => .Err(move e) }
+    match mr {
+        .Ok(_) => {},
+        .Err(e) => {
+            cli_err("error: ${cli_error_text(e)}")
+            return 1u8
+        },
+    }
+    if std.sys.Env.var("RUSTBASE_ADMIN_TOKEN") is .None {
+        cli_say("admin token: ${config.data_dir}/admin.token (usá `rustbase token` para mostrarlo)")
+    }
+    cli_say("panel: ${config.public_url}/")
+    let state: AppState = app_state_new(config)
+    let queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>> = std.sync.Shared.new_mutex<Vec<WsStart>>(Vec.new<WsStart>())
+    let code: u8 = serve_http(state, queue)
+    std.sync.Shared.release_mutex<Vec<WsStart>>(move queue)
+    state_close(move state)
+    code
+}
+
+fn cli_run(args: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, std.sys.Stdio } {
+    let cmd: str = if args.len() > 0u64 { args[0u64].clone() } else { "serve".clone() }
+    if cmd == "serve" {
+        return cli_serve()
+    }
+    if cmd == "doctor" {
+        return cli_doctor()
+    }
+    if cmd == "gen-key" {
+        return cli_gen_key()
+    }
+    if cmd == "token" {
+        return cli_token()
+    }
+    if cmd == "mcp" {
+        return cli_mcp()
+    }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        return cli_version()
+    }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        cli_help()
+        return 0u8
+    }
+    cli_err("error: unexpected argument '${cmd}' found")
+    2u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.tasks.PoolTasks } {
+        let args: Vec<str> = std.os.args()
+        cli_run(args)
+    }
+}

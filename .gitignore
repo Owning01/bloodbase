@@ -1,0 +1,9 @@
+.blood/
+/bloodbase
+data/
+compare/.state/
+compare/cmp_state_*.json
+compare/part*.json
+tests/part*_state.json
+__pycache__/
+*.pyc

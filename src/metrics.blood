@@ -1,0 +1,206 @@
+namespace bloodbase
+
+@derive(Eq, Show)
+pub struct RequestCount {
+    pub method: str,
+    pub status: u16,
+    pub count: u64,
+}
+
+pub struct MetricsState {
+    pub requests: Vec<RequestCount>,
+    pub duration_ms_sum: u64,
+    pub duration_count: u64,
+    pub sql_errors: u64,
+    pub realtime_events: u64,
+    pub auth_events: u64,
+    pub storage_bytes: u64,
+}
+
+pub fn metrics_new() -> MetricsState {
+    MetricsState {
+        requests: Vec.new<RequestCount>(),
+        duration_ms_sum: 0u64,
+        duration_count: 0u64,
+        sql_errors: 0u64,
+        realtime_events: 0u64,
+        auth_events: 0u64,
+        storage_bytes: 0u64,
+    }
+}
+
+pub fn metrics_observe(mut m: MetricsState, method: str, status: u16, duration_ms: u64) {
+    let found: bool = false
+    for i in 0u64..m.requests.len() {
+        let rc = m.requests[i]
+        if rc.method == method && rc.status == status {
+            m.requests[i] = RequestCount { method: rc.method.clone(), status, count: rc.count + 1u64 }
+            found = true
+            break
+        }
+    }
+    if !found {
+        m.requests.push(RequestCount { method: method.clone(), status, count: 1u64 })
+    }
+    m.duration_ms_sum += duration_ms
+    m.duration_count += 1u64
+}
+
+pub fn metrics_sql_error(mut m: MetricsState) {
+    m.sql_errors += 1u64
+}
+
+pub fn metrics_realtime_event(mut m: MetricsState) {
+    m.realtime_events += 1u64
+}
+
+pub fn metrics_auth_event(mut m: MetricsState) {
+    m.auth_events += 1u64
+}
+
+pub fn metrics_storage_bytes(mut m: MetricsState, bytes: u64) {
+    m.storage_bytes += bytes
+}
+
+pub fn metrics_render(m: MetricsState, projects_total: i64, projects_active: i64) -> str {
+    let out: str = std.text.with_capacity(2048u64)
+    out.push("# HELP rustbase_http_requests_total Total HTTP requests.\n")
+    out.push("# TYPE rustbase_http_requests_total counter\n")
+    for rc in m.requests {
+        out.push("rustbase_http_requests_total{method=\"")
+        out.push(rc.method)
+        out.push("\",status=\"")
+        out.push_u64(rc.status.to_u64())
+        out.push("\"} ")
+        out.push_u64(rc.count)
+        out.push("\n")
+    }
+    out.push("# HELP rustbase_http_request_duration_ms_sum Sum of request durations.\n")
+    out.push("# TYPE rustbase_http_request_duration_ms_sum counter\n")
+    out.push("rustbase_http_request_duration_ms_sum ")
+    out.push_u64(m.duration_ms_sum)
+    out.push("\n")
+    out.push("# HELP rustbase_http_request_duration_ms_count Number of timed requests.\n")
+    out.push("# TYPE rustbase_http_request_duration_ms_count counter\n")
+    out.push("rustbase_http_request_duration_ms_count ")
+    out.push_u64(m.duration_count)
+    out.push("\n")
+    out.push("# HELP rustbase_projects_total Projects by status.\n")
+    out.push("# TYPE rustbase_projects_total gauge\n")
+    out.push("rustbase_projects_total{status=\"active\"} ")
+    out.push_i64(projects_active)
+    out.push("\n")
+    out.push("rustbase_projects_total{status=\"all\"} ")
+    out.push_i64(projects_total)
+    out.push("\n")
+    out.push("# HELP rustbase_sql_errors_total SQL errors.\n")
+    out.push("# TYPE rustbase_sql_errors_total counter\n")
+    out.push("rustbase_sql_errors_total ")
+    out.push_u64(m.sql_errors)
+    out.push("\n")
+    out.push("# HELP rustbase_realtime_events_total Realtime events forwarded.\n")
+    out.push("# TYPE rustbase_realtime_events_total counter\n")
+    out.push("rustbase_realtime_events_total ")
+    out.push_u64(m.realtime_events)
+    out.push("\n")
+    out.push("# HELP rustbase_auth_events_total Auth operations.\n")
+    out.push("# TYPE rustbase_auth_events_total counter\n")
+    out.push("rustbase_auth_events_total ")
+    out.push_u64(m.auth_events)
+    out.push("\n")
+    out.push("# HELP rustbase_storage_bytes_total Bytes written to storage.\n")
+    out.push("# TYPE rustbase_storage_bytes_total counter\n")
+    out.push("rustbase_storage_bytes_total ")
+    out.push_u64(m.storage_bytes)
+    out.push("\n")
+    out
+}
+
+pub struct RateEntry {
+    pub key: str,
+    pub tokens: f64,
+    pub updated_ms: u64,
+}
+
+pub struct RateState {
+    pub buckets: Vec<RateEntry>,
+}
+
+pub fn rate_new() -> RateState {
+    RateState { buckets: Vec.new<RateEntry>() }
+}
+
+pub fn rate_check(mut r: RateState, key: str, per_minute: u64, now_ms: u64) -> bool {
+    let capacity: f64 = if per_minute < 1u64 { 1.0f64 } else { per_minute.to_f64() }
+    let refill_per_sec: f64 = capacity / 60.0f64
+    let idx: Option<u64> = .None
+    for i in 0u64..r.buckets.len() {
+        if r.buckets[i].key == key {
+            idx = .Some(i)
+            break
+        }
+    }
+    let tokens: f64 = capacity
+    let updated: u64 = now_ms
+    match idx {
+        .Some(i) => {
+            let e = r.buckets[i]
+            tokens = e.tokens
+            updated = e.updated_ms
+        },
+        .None => {},
+    }
+    let elapsed_ms: u64 = if now_ms > updated { now_ms - updated } else { 0u64 }
+    let elapsed_s: f64 = elapsed_ms.to_f64() / 1000.0f64
+    tokens = tokens + elapsed_s * refill_per_sec
+    if tokens > capacity {
+        tokens = capacity
+    }
+    updated = now_ms
+    let allowed: bool = tokens >= 1.0f64
+    if allowed {
+        tokens -= 1.0f64
+    }
+    match idx {
+        .Some(i) => {
+            r.buckets[i] = RateEntry { key: key.clone(), tokens: tokens, updated_ms: updated }
+        },
+        .None => {
+            r.buckets.push(RateEntry { key: key.clone(), tokens: tokens, updated_ms: updated })
+        },
+    }
+    allowed
+}
+
+pub fn rate_sweep(mut r: RateState, max_entries: u64, now_ms: u64) {
+    if r.buckets.len() <= max_entries {
+        return
+    }
+    let kept = Vec.new<RateEntry>()
+    for i in 0u64..r.buckets.len() {
+        let e = r.buckets[i]
+        let age_ms: u64 = if now_ms > e.updated_ms { now_ms - e.updated_ms } else { 0u64 }
+        if age_ms < 300000u64 {
+            kept.push(RateEntry { key: e.key.clone(), tokens: e.tokens, updated_ms: e.updated_ms })
+        }
+    }
+    r.buckets = kept
+}
+
+pub struct ServerState {
+    pub metrics: MetricsState,
+    pub rate: RateState,
+}
+
+pub fn server_state_new() -> ServerState {
+    ServerState { metrics: metrics_new(), rate: rate_new() }
+}
+
+pub fn http_error_json(code: str, message: str) -> std.json.Value {
+    let inner = std.json.object()
+    inner.push("code", jstr(code))
+    inner.push("message", jstr(message))
+    let outer = std.json.object()
+    outer.push("error", inner.finish())
+    outer.finish()
+}

@@ -1,0 +1,233 @@
+namespace bloodbase
+
+@derive(sql.Row, Eq, Show)
+pub struct Project {
+    pub id: str,
+    pub name: str,
+    pub slug: str,
+    pub db_name: str,
+    pub dsn_encrypted: str,
+    pub jwt_secret_encrypted: str,
+    pub pg_admin_url_encrypted: Option<str>,
+    pub status: str,
+    pub settings_json: str,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+@derive(Eq, Show)
+pub struct ProjectSettings {
+    pub cors_origins: Vec<str>,
+    pub max_rows: i64,
+    pub jwt_expiry_secs: i64,
+    pub refresh_expiry_secs: i64,
+    pub storage_max_bytes: i64,
+    pub storage_quota_bytes: i64,
+    pub storage_max_objects: i64,
+    pub realtime_enabled: bool,
+    pub signup_enabled: bool,
+    pub anon_role_enabled: bool,
+}
+
+pub fn ProjectSettings.default() -> ProjectSettings {
+    ProjectSettings {
+        cors_origins: Vec.new<str>(),
+        max_rows: 1000i64,
+        jwt_expiry_secs: 3600i64,
+        refresh_expiry_secs: 2592000i64,
+        storage_max_bytes: 26214400i64,
+        storage_quota_bytes: 1073741824i64,
+        storage_max_objects: 100000i64,
+        realtime_enabled: true,
+        signup_enabled: true,
+        anon_role_enabled: false,
+    }
+}
+
+pub fn parse_settings(raw: str) -> ProjectSettings {
+    let def = ProjectSettings.default()
+    let r: std.Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(raw)
+    let v: std.json.Value = match r {
+        .Ok(x) => x,
+        .Err(_) => return def,
+    }
+    if !v.is_object() {
+        return def
+    }
+    let cors: Vec<str> = match v.get_view("cors_origins") {
+        .Some(std.json.Value.List { items }) => {
+            let out: Vec<str> = Vec.new<str>()
+            for i in 0u64..items.len() {
+                match items.slice(i, i + 1u64)[0].as_str() {
+                    .Some(s) => out.push(s.clone()),
+                    .None => {},
+                }
+            }
+            out
+        },
+        _ => def.cors_origins,
+    }
+    ProjectSettings {
+        cors_origins: cors,
+        max_rows: jget_i64(v, "max_rows") ?? def.max_rows,
+        jwt_expiry_secs: jget_i64(v, "jwt_expiry_secs") ?? def.jwt_expiry_secs,
+        refresh_expiry_secs: jget_i64(v, "refresh_expiry_secs") ?? def.refresh_expiry_secs,
+        storage_max_bytes: jget_i64(v, "storage_max_bytes") ?? def.storage_max_bytes,
+        storage_quota_bytes: jget_i64(v, "storage_quota_bytes") ?? def.storage_quota_bytes,
+        storage_max_objects: jget_i64(v, "storage_max_objects") ?? def.storage_max_objects,
+        realtime_enabled: jget_bool(v, "realtime_enabled") ?? def.realtime_enabled,
+        signup_enabled: jget_bool(v, "signup_enabled") ?? def.signup_enabled,
+        anon_role_enabled: jget_bool(v, "anon_role_enabled") ?? def.anon_role_enabled,
+    }
+}
+
+pub fn ProjectSettings.to_json_str(s: ProjectSettings) -> str {
+    let cors_items: Vec<std.json.Value> = Vec.new()
+    for i in 0u64..s.cors_origins.len() {
+        cors_items.push(jstr(s.cors_origins[i]))
+    }
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("cors_origins", jarr(move cors_items)))
+    pairs.push(("max_rows", jint(s.max_rows)))
+    pairs.push(("jwt_expiry_secs", jint(s.jwt_expiry_secs)))
+    pairs.push(("refresh_expiry_secs", jint(s.refresh_expiry_secs)))
+    pairs.push(("storage_max_bytes", jint(s.storage_max_bytes)))
+    pairs.push(("storage_quota_bytes", jint(s.storage_quota_bytes)))
+    pairs.push(("storage_max_objects", jint(s.storage_max_objects)))
+    pairs.push(("realtime_enabled", jbool(s.realtime_enabled)))
+    pairs.push(("signup_enabled", jbool(s.signup_enabled)))
+    pairs.push(("anon_role_enabled", jbool(s.anon_role_enabled)))
+    jobj(move pairs).encode()
+}
+
+pub fn Project.settings(p: Project) -> ProjectSettings {
+    parse_settings(p.settings_json)
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ApiKeyRow {
+    pub id: str,
+    pub project_id: str,
+    pub name: str,
+    pub key_id: str,
+    pub secret_hash: str,
+    pub role: str,
+    pub last_used_at: Option<str>,
+    pub created_at: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct MigrationRow {
+    pub id: str,
+    pub project_id: str,
+    pub name: str,
+    pub sql: str,
+    pub checksum: str,
+    pub applied_at: str,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct AuditRow {
+    pub id: i64,
+    pub at: str,
+    pub actor: str,
+    pub action: str,
+    pub project_id: Option<str>,
+    pub detail: Option<str>,
+    pub ip: Option<str>,
+}
+
+pub struct Claims {
+    pub iss: str,
+    pub aud: str,
+    pub sub: str,
+    pub email: str,
+    pub role: str,
+    pub project_id: str,
+    pub app_metadata: std.json.Value,
+    pub user_metadata: std.json.Value,
+    pub iat: u64,
+    pub exp: u64,
+    pub ver: i64,
+}
+
+pub fn Claims.to_json(move c: Claims) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("iss", jstr(c.iss)))
+    pairs.push(("aud", jstr(c.aud)))
+    pairs.push(("sub", jstr(c.sub)))
+    pairs.push(("email", jstr(c.email)))
+    pairs.push(("role", jstr(c.role)))
+    pairs.push(("project_id", jstr(c.project_id)))
+    pairs.push(("app_metadata", c.app_metadata))
+    pairs.push(("user_metadata", c.user_metadata))
+    pairs.push(("iat", juint(c.iat)))
+    pairs.push(("exp", juint(c.exp)))
+    pairs.push(("ver", jint(c.ver)))
+    jobj(move pairs)
+}
+
+pub struct StorageClaims {
+    pub iss: str,
+    pub aud: str,
+    pub bucket: str,
+    pub path: str,
+    pub exp: u64,
+}
+
+pub fn StorageClaims.to_json(move c: StorageClaims) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = Vec.new()
+    pairs.push(("iss", jstr(c.iss)))
+    pairs.push(("aud", jstr(c.aud)))
+    pairs.push(("bucket", jstr(c.bucket)))
+    pairs.push(("path", jstr(c.path)))
+    pairs.push(("exp", juint(c.exp)))
+    jobj(move pairs)
+}
+
+@derive(Copy, Eq, Show)
+pub enum DbRole {
+    Anon,
+    Authenticated,
+    Service,
+}
+
+pub fn DbRole.as_str(r: DbRole) -> str {
+    match r {
+        DbRole.Anon => "anon",
+        DbRole.Authenticated => "authenticated",
+        DbRole.Service => "service",
+    }
+}
+
+pub fn DbRole.db_role(r: DbRole, slug: str) -> str {
+    match r {
+        DbRole.Anon => "rb_${slug}_anon",
+        DbRole.Authenticated => "rb_${slug}_authenticated",
+        DbRole.Service => "rb_${slug}_service",
+    }
+}
+
+pub fn parse_db_role(value: str) -> Option<DbRole> {
+    match value {
+        "anon" => .Some(DbRole.Anon),
+        "authenticated" => .Some(DbRole.Authenticated),
+        "service" => .Some(DbRole.Service),
+        _ => .None,
+    }
+}
+
+pub struct AuthContext {
+    pub role: DbRole,
+    pub user_id: Option<str>,
+    pub email: Option<str>,
+    pub claims: Option<Claims>,
+}
+
+pub fn AuthContext.anon() -> AuthContext {
+    AuthContext { role: DbRole.Anon, user_id: .None, email: .None, claims: .None }
+}
+
+pub fn AuthContext.is_service(c: AuthContext) -> bool {
+    c.role is DbRole.Service
+}
