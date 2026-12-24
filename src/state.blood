@@ -9,6 +9,12 @@ pub struct PoolEntry {
     pub pool: sql.pg.Pool,
 }
 
+/// Cached API key row plus the last time its last_used_at was flushed to SQLite.
+pub struct CachedKey {
+    pub row: ApiKeyRow,
+    pub touched_ms: u64,
+}
+
 /// Process-wide application state shared by every handler.
 pub struct AppState {
     pub config: Config,
@@ -16,6 +22,9 @@ pub struct AppState {
     pub master_key: [u8; 32],
     pub state: std.sync.Shared<std.sync.Mutex<ServerState>>,
     pub pools: std.sync.Shared<std.sync.Mutex<Vec<PoolEntry>>>,
+    pub projects: std.sync.Shared<std.sync.Mutex<Map<str, ProjectCtx>>>,
+    pub keys: std.sync.Shared<std.sync.Mutex<Map<str, CachedKey>>>,
+    pub coltypes: std.sync.Shared<std.sync.Mutex<Map<str, Vec<(str, str)>>>>,
 }
 
 pub fn app_state_new(config: Config) -> AppState {
@@ -23,7 +32,24 @@ pub fn app_state_new(config: Config) -> AppState {
     let master_key: [u8; 32] = config.master_key
     let sh: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex<ServerState>(server_state_new())
     let pools: std.sync.Shared<std.sync.Mutex<Vec<PoolEntry>>> = std.sync.Shared.new_mutex<Vec<PoolEntry>>(Vec.new_linear<PoolEntry>())
-    AppState { config: config.clone(), meta_path: meta_path, master_key: master_key, state: sh, pools: pools }
+    let projects: std.sync.Shared<std.sync.Mutex<Map<str, ProjectCtx>>> = std.sync.Shared.new_mutex<Map<str, ProjectCtx>>(Map.new<str, ProjectCtx>())
+    let keys: std.sync.Shared<std.sync.Mutex<Map<str, CachedKey>>> = std.sync.Shared.new_mutex<Map<str, CachedKey>>(Map.new<str, CachedKey>())
+    let coltypes: std.sync.Shared<std.sync.Mutex<Map<str, Vec<(str, str)>>>> = std.sync.Shared.new_mutex<Map<str, Vec<(str, str)>>>(Map.new<str, Vec<(str, str)>>())
+    AppState { config: config.clone(), meta_path: meta_path, master_key: master_key, state: sh, pools: pools, projects: projects, keys: keys, coltypes: coltypes }
+}
+
+/// Clones every shareable handle so a forked task or worker layer can own its copy.
+pub fn app_state_share(state: AppState) -> AppState {
+    AppState {
+        config: state.config.clone(),
+        meta_path: state.meta_path.clone(),
+        master_key: state.master_key,
+        state: state.state.share(),
+        pools: state.pools.share(),
+        projects: state.projects.share(),
+        keys: state.keys.share(),
+        coltypes: state.coltypes.share(),
+    }
 }
 
 pub fn state_auth_event(state: AppState) {
@@ -63,13 +89,16 @@ pub fn state_rate_sweep(state: AppState) needs { WorkerHost, MetaDb } {
 }
 
 pub fn state_close(move state: AppState) needs { std.sys.Net, std.sys.Poll } {
-    let AppState { config: _c, meta_path: _m, master_key: _k, state: sh, pools } = move state
+    let AppState { config: _c, meta_path: _m, master_key: _k, state: sh, pools, projects, keys, coltypes } = move state
     std.sync.Shared.release_mutex_with<Vec<PoolEntry>>(move pools, |move entries: Vec<PoolEntry>| {
         Vec.drain_with<PoolEntry>(move entries, |move e: PoolEntry| {
             let PoolEntry { pid: _p, pool } = move e
             project_pool_dispose(move pool)
         })
     })
+    std.sync.Shared.release_mutex<Map<str, ProjectCtx>>(move projects)
+    std.sync.Shared.release_mutex<Map<str, CachedKey>>(move keys)
+    std.sync.Shared.release_mutex<Map<str, Vec<(str, str)>>>(move coltypes)
     std.sync.Shared.release_mutex<ServerState>(move sh)
 }
 

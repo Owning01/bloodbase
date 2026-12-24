@@ -7,6 +7,25 @@ struct ColTypeRow {
 }
 
 @derive(sql.Row)
+struct RestListRow {
+    txt: str,
+    n: i64,
+}
+
+@derive(sql.Row)
+struct RestListCountRow {
+    txt: str,
+    n: i64,
+    total: i64,
+}
+
+struct RestListOut {
+    pub txt: str,
+    pub n: i64,
+    pub total_opt: Option<i64>,
+}
+
+@derive(sql.Row)
 struct RpcSigRow {
     proargnames: Option<str>,
     argtypes: str,
@@ -61,6 +80,37 @@ pub fn rest_load_column_types(schema: str, table: str) -> Vec<(str, str)> needs 
         out.push((r.attname.clone(), r.coltype.clone()))
     }
     out
+}
+
+pub fn rest_load_column_types_cached(state: AppState, pid: str, schema: str, table: str) -> Vec<(str, str)> needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
+    let key: str = "${pid}|${schema}.${table}"
+    let cached: Option<Vec<(str, str)>> = std.sync.Shared.with_mutex<Map<str, Vec<(str, str)>>, Option<Vec<(str, str)>>>(state.coltypes, |mut m: Map<str, Vec<(str, str)>>| -> Option<Vec<(str, str)>> {
+        m.get_cloned(key.clone())
+    })
+    match cached {
+        .Some(v) => return v,
+        .None => {},
+    }
+    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let tclone: Vec<(str, str)> = types.clone()
+    std.sync.Shared.with_mutex<Map<str, Vec<(str, str)>>, ()>(state.coltypes, |mut m: Map<str, Vec<(str, str)>>| {
+        m.insert(key.clone(), tclone.clone())
+    })
+    types
+}
+
+/// Drops every cached column-type list (after DDL through migrations or SQL console).
+pub fn rest_coltypes_invalidate(state: AppState) {
+    std.sync.Shared.with_mutex<Map<str, Vec<(str, str)>>, ()>(state.coltypes, |mut m: Map<str, Vec<(str, str)>>| {
+        let ks: [str] = m.keys_view()
+        let keys: Vec<str> = Vec.with_capacity<str>(ks.len())
+        for i in 0u64..ks.len() {
+            keys.push(ks[i].clone())
+        }
+        for i in 0u64..keys.len() {
+            let _ = m.remove(keys[i].clone())
+        }
+    })
 }
 
 fn column_type_opt(types: Vec<(str, str)>, column: str) -> Option<str> {
@@ -235,7 +285,7 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
     let has_filters: bool = has_filter_params(params)
-    let types: Vec<(str, str)> = if has_filters { rest_load_column_types(schema.clone(), table.clone())? } else { Vec.new<(str, str)>() }
+    let types: Vec<(str, str)> = if has_filters { rest_load_column_types_cached(state, proj.project.id.clone(), schema.clone(), table.clone())? } else { Vec.new<(str, str)>() }
     let select: str = qget(params, "select") ?? "*"
     let select_list: str = build_select_list(select)?
     let binds: Vec<Option<str>> = Vec.new()
@@ -250,12 +300,34 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
         .None => false,
     }
     let inner: str = "SELECT ${select_list} FROM ${table_sql} AS _rb${where_sql}${order_sql} LIMIT ${limit} OFFSET ${offset}"
-    let sql_text: str = "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb) FROM (${inner}) _rb"
+    let sql_text: str = if want_count {
+        "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb)::text AS txt, count(*)::bigint AS n, (SELECT count(*) FROM ${table_sql} AS _rb${where_sql})::bigint AS total FROM (${inner}) _rb"
+    } else {
+        "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb)::text AS txt, count(*)::bigint AS n FROM (${inner}) _rb"
+    }
     let pv: Vec<sql.Val> = binds_to_vals(binds)
     let tx: u64 = db_begin()?
-    tx_set_context(tx, proj.project.slug, ctx)?
-    let rows_res: std.Result<str, AppError> = try { .Ok(db_tx_scalar<str>(tx, sql_text, pv.view_of())?) } catch { e => .Err(move e) }
-    let rows_txt: str = match move rows_res {
+    let rows_res: std.Result<RestListOut, AppError> = try {
+        let ops: Vec<sql.BatchOp> = tx_context_ops(proj.project.slug, ctx)
+        ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: sql_text.clone(), params: pv, stmt_id: sql_stmt_id(sql_text.clone()) })
+        let rows: sql.Rows = db_tx_run_batch_rows(tx, ops.view_of())?
+        if want_count {
+            let row_opt: Option<RestListCountRow> = decode_rows_opt<RestListCountRow>(rows)?
+            let row: RestListCountRow = match row_opt {
+                .Some(r) => r,
+                .None => fail AppError.Internal { detail: "rest list returned no row" },
+            }
+            RestListOut { txt: row.txt, n: row.n, total_opt: .Some(row.total) }
+        } else {
+            let row_opt: Option<RestListRow> = decode_rows_opt<RestListRow>(rows)?
+            let row: RestListRow = match row_opt {
+                .Some(r) => r,
+                .None => fail AppError.Internal { detail: "rest list returned no row" },
+            }
+            RestListOut { txt: row.txt, n: row.n, total_opt: .None }
+        }
+    }
+    let out: RestListOut = match move rows_res {
         .Ok(v) => v,
         .Err(e) => {
             tx_finish_err(tx)
@@ -270,15 +342,9 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
             }
         },
     }
-    let rows: std.json.Value = parse_json_str(rows_txt)?
-    let total_opt: Option<i64> = .None
-    if want_count {
-        let count_sql: str = "SELECT count(*) FROM ${table_sql} AS _rb${where_sql}"
-        let c: i64 = db_tx_scalar<i64>(tx, count_sql, pv.view_of())?
-        total_opt = .Some(c)
-    }
     db_commit(tx)?
-    let row_count: u64 = jarr_len(rows)
+    let row_count: u64 = out.n.to_u64()
+    let total_opt: Option<i64> = out.total_opt
     let content_range: str = match total_opt {
         .Some(total) => {
             if row_count == 0u64 {
@@ -299,19 +365,20 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
         .Some(v) => v.contains("vnd.pgrst.object"),
         .None => false,
     }
-    let payload: std.json.Value = if accepts_object {
-        let n: u64 = jarr_len(rows)
-        if n == 1u64 {
+    if accepts_object {
+        let rows: std.json.Value = parse_json_str(out.txt)?
+        let payload: std.json.Value = if row_count == 1u64 {
             jarr_at(rows, 0u64) ?? jnull()
-        } else if n == 0u64 {
+        } else if row_count == 0u64 {
             fail AppError.NotFound { msg: "no rows returned" }
         } else {
             fail AppError.NotAcceptable { msg: "multiple rows returned for a single-object request" }
         }
-    } else {
-        rows
+        let resp_obj: http.Response = http.Response.json(200u16, payload)
+        return resp_obj.with_header("content-range", content_range)
     }
-    let resp: http.Response = http.Response.json(200u16, payload)
+    let body_txt: str = json_minify(out.txt)
+    let resp: http.Response = http.Response.text(200u16, move body_txt).with_content_type("application/json")
     resp.with_header("content-range", content_range)
 }
 
@@ -322,7 +389,7 @@ pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table
     }
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
-    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types_cached(state, proj.project.id.clone(), schema, table)?
     let body: std.json.Value = json_body_value(req)?
     let objects: Vec<std.json.Value> = Vec.new()
     if body.is_object() {
@@ -343,8 +410,8 @@ pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table
         fail AppError.BadRequest { msg: "body must not be empty" }
     }
     let tx: u64 = db_begin()?
-    tx_set_context(tx, proj.project.slug, ctx)?
-    let inserted: Vec<std.json.Value> = Vec.new()
+    let parts: Vec<str> = Vec.with_capacity<str>(objects.len())
+    let ops: Vec<sql.BatchOp> = tx_context_ops(proj.project.slug, ctx)
     for oi in 0u64..objects.len() {
         let obj = objects[oi]
         let nkeys: u64 = jobj_len(obj)
@@ -367,28 +434,54 @@ pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table
         }
         let cols_s: str = join_strs(cols, ", ")
         let phs_s: str = join_strs(phs, ", ")
-        let ins_sql: str = "WITH _ins AS (INSERT INTO ${table_sql} (${cols_s}) VALUES (${phs_s}) RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_ins)), '[]'::jsonb) FROM _ins"
+        let ins_sql: str = "WITH _ins AS (INSERT INTO ${table_sql} (${cols_s}) VALUES (${phs_s}) RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_ins)), '[]'::jsonb)::text FROM _ins"
         let pv: Vec<sql.Val> = binds_to_vals(binds)
-        let txt: str = db_tx_scalar<str>(tx, ins_sql, pv.view_of())?
-        let arr: std.json.Value = parse_json_str(txt)?
-        let m: u64 = jarr_len(arr)
-        for j in 0u64..m {
-            let item: std.json.Value = jarr_at(arr, j) ?? jnull()
-            inserted.push(move item)
+        ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: ins_sql.clone(), params: pv, stmt_id: sql_stmt_id(ins_sql.clone()) })
+    }
+    let outs: Vec<sql.BatchOut> = db_tx_run_batch_outs(tx, ops.view_of())?
+    let skip: u64 = tx_context_count()
+    let idx: u64 = 0u64
+    for out in move outs {
+        idx += 1u64
+        if idx > skip {
+            match out {
+                sql.BatchOut.Rows { rows } => {
+                    let txt: str = scalar_from_rows<str>(rows)?
+                    parts.push(txt)
+                },
+                sql.BatchOut.Exec { changes: _ } => {},
+            }
         }
     }
     db_commit(tx)?
     if prefer_minimal(req) {
         return http.Response.empty(201u16)
     }
-    http.Response.json(201u16, jarr(move inserted))
+    if parts.len() == 1u64 {
+        let raw_one: str = parts[0u64].clone()
+        let body_one: str = json_minify(raw_one)
+        return http.Response.text(201u16, move body_one).with_content_type("application/json")
+    }
+    let joined: str = "["
+    for i in 0u64..parts.len() {
+        let t: str = parts[i].clone()
+        if t.len() > 2u64 {
+            if joined.len() > 1u64 {
+                joined.push(",")
+            }
+            joined.push(t[1u64..(t.len() - 1u64)])
+        }
+    }
+    joined.push("]")
+    let body_all: str = json_minify(joined)
+    http.Response.text(201u16, move body_all).with_content_type("application/json")
 }
 
 pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
-    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types_cached(state, proj.project.id.clone(), schema, table)?
     let body: std.json.Value = json_body_value(req)?
     if !body.is_object() {
         fail AppError.BadRequest { msg: "body must be an object" }
@@ -418,21 +511,23 @@ pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table
     let sql_text: str = "WITH _upd AS (UPDATE ${table_sql} SET ${sets_s} WHERE ${where_sql} RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_upd)), '[]'::jsonb) FROM _upd"
     let pv: Vec<sql.Val> = binds_to_vals(binds)
     let tx: u64 = db_begin()?
-    tx_set_context(tx, proj.project.slug, ctx)?
-    let txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    let ops: Vec<sql.BatchOp> = tx_context_ops(proj.project.slug, ctx)
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: sql_text.clone(), params: pv, stmt_id: sql_stmt_id(sql_text.clone()) })
+    let rows: sql.Rows = db_tx_run_batch_rows(tx, ops.view_of())?
+    let txt: str = scalar_from_rows<str>(rows)?
     db_commit(tx)?
-    let rows: std.json.Value = parse_json_str(txt)?
     if prefer_minimal(req) {
         return http.Response.empty(204u16)
     }
-    http.Response.json(200u16, rows)
+    let body_out: str = json_minify(txt)
+    http.Response.text(200u16, move body_out).with_content_type("application/json")
 }
 
 pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
-    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let types: Vec<(str, str)> = rest_load_column_types_cached(state, proj.project.id.clone(), schema, table)?
     let binds: Vec<Option<str>> = Vec.new()
     let where_sql: str = build_where(params, types, mut binds)?
     if where_sql.is_empty() {
@@ -441,14 +536,16 @@ pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table
     let sql_text: str = "WITH _del AS (DELETE FROM ${table_sql} WHERE ${where_sql} RETURNING *) SELECT COALESCE(jsonb_agg(to_jsonb(_del)), '[]'::jsonb) FROM _del"
     let pv: Vec<sql.Val> = binds_to_vals(binds)
     let tx: u64 = db_begin()?
-    tx_set_context(tx, proj.project.slug, ctx)?
-    let txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    let ops: Vec<sql.BatchOp> = tx_context_ops(proj.project.slug, ctx)
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: sql_text.clone(), params: pv, stmt_id: sql_stmt_id(sql_text.clone()) })
+    let rows: sql.Rows = db_tx_run_batch_rows(tx, ops.view_of())?
+    let txt: str = scalar_from_rows<str>(rows)?
     db_commit(tx)?
-    let rows: std.json.Value = parse_json_str(txt)?
     if prefer_minimal(req) {
         return http.Response.empty(204u16)
     }
-    http.Response.json(200u16, rows)
+    let body_out: str = json_minify(txt)
+    http.Response.text(200u16, move body_out).with_content_type("application/json")
 }
 
 pub fn h_rest_rpc(state: AppState, proj: ProjectCtx, req: http.Request, function: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
@@ -492,9 +589,11 @@ pub fn h_rest_rpc(state: AppState, proj: ProjectCtx, req: http.Request, function
     let call_sql: str = "SELECT COALESCE(jsonb_agg(to_jsonb(_rb)), '[]'::jsonb) FROM (SELECT * FROM public.${quote_ident(function)} AS _fn(${phs_s})) _rb"
     let pv: Vec<sql.Val> = binds_to_vals(binds)
     let tx: u64 = db_begin()?
-    tx_set_context(tx, proj.project.slug, ctx)?
-    let rows_txt: str = db_tx_scalar<str>(tx, call_sql, pv.view_of())?
+    let ops: Vec<sql.BatchOp> = tx_context_ops(proj.project.slug, ctx)
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: call_sql.clone(), params: pv, stmt_id: sql_stmt_id(call_sql.clone()) })
+    let rows: sql.Rows = db_tx_run_batch_rows(tx, ops.view_of())?
+    let rows_txt: str = scalar_from_rows<str>(rows)?
     db_commit(tx)?
-    let rows: std.json.Value = parse_json_str(rows_txt)?
-    http.Response.json(200u16, rows)
+    let body_out: str = json_minify(rows_txt)
+    http.Response.text(200u16, move body_out).with_content_type("application/json")
 }

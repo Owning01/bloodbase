@@ -45,9 +45,7 @@ fn app_not_found() -> http.Response {
 }
 
 fn app_healthz() -> http.Response {
-    let pairs: Vec<(str, std.json.Value)> = Vec.new()
-    pairs.push(("status", jstr("ok")))
-    http.Response.json(200u16, jobj(move pairs))
+    http.Response.text(200u16, "{\"status\":\"ok\"}").with_content_type("application/json")
 }
 
 fn app_readyz(state: AppState) -> http.Response needs { WorkerHost, MetaDb } {
@@ -282,16 +280,9 @@ fn app_allowed_origins(state: AppState, path: str) -> Vec<str> needs { WorkerHos
     if slug.is_empty() {
         return Vec.new<str>()
     }
-    let pr: std.Result<Option<Project>, AppError> = try { .Ok(meta_get_project_by_slug(state.meta_path, slug)?) } catch { e => .Err(move e) }
-    match pr {
-        .Ok(.Some(p)) => {
-            if p.status != "active" {
-                return Vec.new<str>()
-            }
-            let settings: ProjectSettings = parse_settings(p.settings_json)
-            settings.cors_origins
-        },
-        _ => Vec.new<str>(),
+    match load_project_by_slug_opt(state, slug) {
+        .Some(ctx) => ctx.settings.cors_origins,
+        .None => Vec.new<str>(),
     }
 }
 
@@ -349,22 +340,9 @@ fn app_info_put(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: 
     })
 }
 
-fn app_info_begin(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64, now_ms: u64) {
-    std.sync.Shared.with_mutex<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
-        match m.get_cloned(key) {
-            .Some(info) => {
-                info.observe = true
-                info.start_ms = now_ms
-                m.insert(key, move info)
-            },
-            .None => {},
-        }
-    })
-}
-
-fn app_info_get(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64) -> Option<ReqInfo> {
+fn app_info_take(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64) -> Option<ReqInfo> {
     std.sync.Shared.with_mutex<Map<u64, ReqInfo>, Option<ReqInfo>>(infos, |mut m: Map<u64, ReqInfo>| -> Option<ReqInfo> {
-        m.get_cloned(key)
+        m.remove(key)
     })
 }
 
@@ -636,7 +614,7 @@ fn app_project_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Re
         return h_auth_health()
     }
     let slug: str = app_param(req, 0u64)?
-    let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
+    let proj: ProjectCtx = load_project_by_slug(state, slug)?
     let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
     let pool_pid: str = proj.project.id.clone()
     defer project_pool_return(state, pool_pid.clone(), move pool)
@@ -653,7 +631,7 @@ fn app_project_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Re
 
 fn app_ws_dispatch(state: AppState, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host, MetaDb } fails { AppError } {
     let slug: str = app_param(req, 0u64)?
-    let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
+    let proj: ProjectCtx = load_project_by_slug(state, slug)?
     let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
     let pool_pid: str = proj.project.id.clone()
     defer project_pool_return(state, pool_pid.clone(), move pool)
@@ -736,7 +714,7 @@ fn app_ws_extract_verdict(method: str, conn: Option<str>, upgrade: Option<str>, 
 }
 
 fn app_pre_route(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, meta: http.RequestMeta, mut req: http.Request) -> Option<http.Outcome> needs { WorkerHost, MetaDb } {
-    app_info_begin(infos, meta.request_id, app_now_ms())
+    let _ = infos
     if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
         let rawp: str = std.text.from_utf8_lossy(req.path()).clone()
         if app_has_dot_segment(rawp.clone()) {
@@ -919,9 +897,9 @@ priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync
             origin: origin_opt,
             cors_allowed: cors_allowed,
             preflight: false,
-            observe: false,
+            observe: true,
             req_id: req_id,
-            start_ms: 0u64,
+            start_ms: app_now_ms(),
         }
         app_info_put(infos, meta.request_id, info_ok)
         http.ExchangeHeadVerdict.Proceed
@@ -952,7 +930,7 @@ priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync
             head.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains") ?? ()
         }
 
-        let info_opt: Option<ReqInfo> = app_info_get(infos, meta.request_id)
+        let info_opt: Option<ReqInfo> = app_info_take(infos, meta.request_id)
         let default_id: str = "00000000-0000-4000-8000-000000000000"
         let req_id: str = default_id.clone()
         let path: str = "".clone()
@@ -1040,20 +1018,8 @@ pub fn serve_http(state: AppState, queue: std.sync.Shared<std.sync.Mutex<Vec<WsS
     let wk_pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>> = pending_sh.share()
     let ex_infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>> = infos_sh.share()
     let wk_infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>> = infos_sh.share()
-    let layer_state: AppState = AppState {
-        config: state.config.clone(),
-        meta_path: state.meta_path.clone(),
-        master_key: state.master_key,
-        state: state.state.share(),
-        pools: state.pools.share(),
-    }
-    let worker_state: AppState = AppState {
-        config: state.config.clone(),
-        meta_path: state.meta_path.clone(),
-        master_key: state.master_key,
-        state: state.state.share(),
-        pools: state.pools.share(),
-    }
+    let layer_state: AppState = app_state_share(state)
+    let worker_state: AppState = app_state_share(state)
     let cfg = state.config.clone()
     let meta_path: str = state.meta_path.clone()
     let code: u8 = 1u8

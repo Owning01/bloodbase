@@ -258,7 +258,7 @@ pub fn h_create_bucket(state: AppState, proj: ProjectCtx, req: http.Request) -> 
         .Err(_) => fail AppError.Internal { detail: "creating bucket dir" },
     }
     harden_dir(root.clone())
-    let _ = meta_audit(state.meta_path, "admin", "storage.create_bucket", .Some(proj.project.id.clone()), .Some(name.clone()), .None)
+    let _ = meta_audit(state, "admin", "storage.create_bucket", .Some(proj.project.id.clone()), .Some(name.clone()), .None)
     let pairs: Vec<(str, std.json.Value)> = Vec.new()
     pairs.push(("id", jstr(name)))
     pairs.push(("name", jstr(name)))
@@ -298,7 +298,7 @@ pub fn h_delete_bucket(state: AppState, proj: ProjectCtx, req: http.Request, buc
     }
     let root: str = storage_root(state, proj, bucket)
     let _ = try { std.sys.Fs.remove_tree(root)? } catch { _ => {} }
-    let _ = meta_audit(state.meta_path, "admin", "storage.delete_bucket", .Some(proj.project.id.clone()), .Some(bucket.clone()), .None)
+    let _ = meta_audit(state, "admin", "storage.delete_bucket", .Some(proj.project.id.clone()), .Some(bucket.clone()), .None)
     http.Response.no_content()
 }
 

@@ -121,28 +121,83 @@ pub fn authenticate_ws(state: AppState, proj: ProjectCtx, req: http.Request, tok
     authenticate_with(state, proj, bearer, key)?
 }
 
+fn key_cache_get(state: AppState, key_id: str) -> Option<CachedKey> {
+    std.sync.Shared.with_mutex<Map<str, CachedKey>, Option<CachedKey>>(state.keys, |mut m: Map<str, CachedKey>| -> Option<CachedKey> {
+        m.get_cloned(key_id)
+    })
+}
+
+fn key_cache_put(state: AppState, key_id: str, entry: CachedKey) {
+    std.sync.Shared.with_mutex<Map<str, CachedKey>, ()>(state.keys, |mut m: Map<str, CachedKey>| {
+        m.insert(key_id.clone(), entry.clone())
+    })
+}
+
+pub fn key_cache_remove(state: AppState, key_id: str) {
+    std.sync.Shared.with_mutex<Map<str, CachedKey>, ()>(state.keys, |mut m: Map<str, CachedKey>| {
+        let _ = m.remove(key_id.clone())
+    })
+}
+
+fn key_cache_mark_touched(state: AppState, key_id: str, now_text: str, now_ms: u64) {
+    std.sync.Shared.with_mutex<Map<str, CachedKey>, ()>(state.keys, |mut m: Map<str, CachedKey>| {
+        match m.get_cloned(key_id.clone()) {
+            .Some(e) => {
+                let row: ApiKeyRow = e.row.clone()
+                row.last_used_at = .Some(now_text.clone())
+                m.insert(key_id.clone(), CachedKey { row: row, touched_ms: now_ms })
+            },
+            .None => {},
+        }
+    })
+}
+
 pub fn authenticate_api_key(state: AppState, proj: ProjectCtx, token: str) -> AuthContext needs { WorkerHost, MetaDb } fails { AppError } {
     let (key_id, secret) = parse_api_key(token) ?? {
         fail AppError.Unauthorized { msg: "invalid api key format" }
     }
-    let found: std.Result<Option<ApiKeyRow>, AppError> = try { meta_find_api_key(state.meta_path, key_id)? }
-    let row_opt: Option<ApiKeyRow> = match found {
-        .Ok(v) => v,
-        .Err(_) => fail AppError.Internal { detail: "loading api key" },
+    let cached_opt: Option<CachedKey> = key_cache_get(state, key_id.clone())
+    let entry: CachedKey = match cached_opt {
+        .Some(c) => c,
+        .None => {
+            let found: std.Result<Option<ApiKeyRow>, AppError> = try { meta_find_api_key(state.meta_path, key_id.clone())? }
+            let row_opt: Option<ApiKeyRow> = match found {
+                .Ok(v) => v,
+                .Err(_) => fail AppError.Internal { detail: "loading api key" },
+            }
+            let row: ApiKeyRow = match row_opt {
+                .Some(r) => r,
+                .None => fail AppError.Unauthorized { msg: "unknown api key" },
+            }
+            let fresh: CachedKey = CachedKey { row: row, touched_ms: 0u64 }
+            key_cache_put(state, key_id.clone(), fresh.clone())
+            fresh
+        },
     }
-    let row: ApiKeyRow = match row_opt {
-        .Some(r) => r,
-        .None => fail AppError.Unauthorized { msg: "unknown api key" },
-    }
+    let row: ApiKeyRow = entry.row.clone()
     if row.project_id != proj.project.id {
         fail AppError.Unauthorized { msg: "api key belongs to another project" }
     }
     let hash: str = sha256_hex(secret)
-    if !constant_time_eq(hash, row.secret_hash) {
+    if !constant_time_eq(hash, row.secret_hash.clone()) {
         fail AppError.Unauthorized { msg: "invalid api key" }
     }
-    let role: DbRole = parse_db_role(row.role) ?? DbRole.Anon
-    let _ = try { meta_touch_api_key(state.meta_path, row.id)? } catch { _ => {} }
+    let role: DbRole = parse_db_role(row.role.clone()) ?? DbRole.Anon
+    let now_ms: u64 = std.sys.Clock.now() / 1000000u64
+    let due: bool = match entry.row.last_used_at {
+        .None => true,
+        .Some(_) => now_ms > entry.touched_ms + 60000u64,
+    }
+    if due {
+        let tr: std.Result<(), AppError> = try { .Ok(meta_touch_api_key(state.meta_path, row.id.clone())?) } catch { e => .Err(move e) }
+        match tr {
+            .Ok(_) => {
+                let now_text: str = now_rfc3339()
+                key_cache_mark_touched(state, key_id.clone(), now_text, now_ms)
+            },
+            .Err(_) => {},
+        }
+    }
     AuthContext { role: role, user_id: .None, email: .None, claims: .None }
 }
 
@@ -206,8 +261,12 @@ pub fn issue_tokens(state: AppState, proj: ProjectCtx, user: UserRow) -> std.jso
     let refresh_hash: str = sha256_hex(refresh_token)
     let refresh_secs: i64 = if proj.settings.refresh_expiry_secs < 300i64 { 300i64 } else { proj.settings.refresh_expiry_secs }
     let refresh_exp: str = rfc3339_after_secs(refresh_secs)
-    let _ = db_exec("DELETE FROM auth.refresh_tokens WHERE user_id = $1 AND id NOT IN (SELECT id FROM auth.refresh_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT 9)", [sql.text(user.id)])?
-    let _ = db_exec("INSERT INTO auth.refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", [sql.text(user.id), sql.text(refresh_hash), sql.text(refresh_exp)])?
+    let del_sql: str = "DELETE FROM auth.refresh_tokens WHERE user_id = $1 AND id NOT IN (SELECT id FROM auth.refresh_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT 9)"
+    let ins_rt_sql: str = "INSERT INTO auth.refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)"
+    let ops: Vec<sql.BatchOp> = Vec.with_capacity<sql.BatchOp>(2u64)
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: del_sql.clone(), params: [sql.text(user.id.clone())], stmt_id: sql_stmt_id(del_sql.clone()) })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: ins_rt_sql.clone(), params: [sql.text(user.id.clone()), sql.text(refresh_hash), sql.text(refresh_exp)], stmt_id: sql_stmt_id(ins_rt_sql.clone()) })
+    let _ = db_run_batch_auto(ops.view_of())?
     let pairs: Vec<(str, std.json.Value)> = Vec.new()
     pairs.push(("access_token", jstr(access_token)))
     pairs.push(("refresh_token", jstr(refresh_token)))
@@ -249,7 +308,7 @@ pub fn h_signup(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Re
     }
     state_auth_event(state)
     let tokens: std.json.Value = issue_tokens(state, proj, user)?
-    let _ = meta_audit(state.meta_path, "auth", "signup", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
+    let _ = meta_audit(state, "auth", "signup", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
     http.Response.json(201u16, tokens)
 }
 
@@ -265,14 +324,14 @@ pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Re
     if email.len() > 254u64 || !is_valid_email(email) {
         fail AppError.Unauthorized { msg: "invalid email or password" }
     }
-    let email_key: str = "auth-email:${proj.project.id}:${sha256_hex(email)}"
+    let email_hash: str = sha256_hex(email)
+    let email_key: str = "auth-email:${proj.project.id}:${email_hash}"
     if !state_rate_check(state, email_key, 5u64) {
         fail AppError.RateLimited
     }
     if password.len() > 1024u64 {
         fail AppError.Unauthorized { msg: "invalid email or password" }
     }
-    let email_hash: str = sha256_hex(email)
     let locked_opt: std.Result<Option<str>, AppError> = try { meta_auth_locked_until(state.meta_path, proj.project.id, email_hash)? }
     let locked_until: Option<str> = match locked_opt {
         .Ok(v) => v,
@@ -304,7 +363,7 @@ pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Re
     let valid: bool = verify_password(password, user.encrypted_password)
     if !valid {
         let _ = try { meta_record_auth_failure(state.meta_path, proj.project.id, email_hash, state.config.auth_lockout_failures, state.config.auth_lockout_secs)? } catch { _ => {} }
-        let _ = meta_audit(state.meta_path, "auth", "auth.signin_failed", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
+        let _ = meta_audit(state, "auth", "auth.signin_failed", .Some(proj.project.id.clone()), .Some(email.clone()), .None)
         fail AppError.Unauthorized { msg: "invalid email or password" }
     }
     let _ = try { meta_clear_auth_failures(state.meta_path, proj.project.id, email_hash)? } catch { _ => {} }
@@ -454,8 +513,5 @@ pub fn h_patch_user(state: AppState, proj: ProjectCtx, req: http.Request) -> htt
 }
 
 pub fn h_auth_health() -> http.Response {
-    let pairs: Vec<(str, std.json.Value)> = Vec.new()
-    pairs.push(("status", jstr("ok")))
-    pairs.push(("service", jstr("auth")))
-    http.Response.json(200u16, jobj(move pairs))
+    http.Response.text(200u16, "{\"status\":\"ok\",\"service\":\"auth\"}").with_content_type("application/json")
 }

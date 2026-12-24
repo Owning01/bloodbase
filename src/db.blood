@@ -1,5 +1,18 @@
 namespace bloodbase
 
+/// FNV-1a hash of a SQL string, used as a prepared-statement cache key (never 0).
+@overflow(wrap)
+pub fn sql_stmt_id(s: str) -> u64 {
+    let bs: [u8] = s
+    let h: u64 = 1469598103934665603u64
+    let i: u64 = 0u64
+    while i < bs.len() {
+        h = (h ^ bs[i].to_u64()) * 1099511628211u64
+        i += 1u64
+    }
+    if h == 0u64 { 1u64 } else { h }
+}
+
 pub fn map_pg_err(e: sql.Error) -> AppError needs { sql.pg.Pg } {
     match sql.pg.Pg.last_server_error() {
         .Some(se) => map_pg_server_error(se),
@@ -8,7 +21,7 @@ pub fn map_pg_err(e: sql.Error) -> AppError needs { sql.pg.Pg } {
 }
 
 fn db_out(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { sql.Db, sql.pg.Pg } fails { AppError } {
-    let r: std.Result<sql.BatchOut, sql.Error> = try { sql.Db.run(scope, kind, s, params, 0u64)? }
+    let r: std.Result<sql.BatchOut, sql.Error> = try { sql.Db.run(scope, kind, s, params, sql_stmt_id(s))? }
     match r {
         .Ok(v) => v,
         .Err(e) => fail map_pg_err(e),
@@ -197,6 +210,45 @@ pub fn db_tx_run_batch(tx_id: u64, ops: [sql.BatchOp]) -> () needs { sql.Db, sql
         .Ok(outs) => {
             let _ = outs.len()
         },
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+/// Runs a pipeline inside a transaction and returns every operation result in order.
+pub fn db_tx_run_batch_outs(tx_id: u64, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<Vec<sql.BatchOut>, sql.Error> = try { sql.Db.run_batch(sql.TxScope.In(tx_id), ops)? }
+    match r {
+        .Ok(outs) => outs,
+        .Err(e) => fail map_pg_err(e),
+    }
+}
+
+/// Runs a pipeline inside a transaction and returns the rows of its last operation.
+pub fn db_tx_run_batch_rows(tx_id: u64, ops: [sql.BatchOp]) -> sql.Rows needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let outs: Vec<sql.BatchOut> = db_tx_run_batch_outs(tx_id, ops)?
+    let n: u64 = outs.len()
+    let idx: u64 = 0u64
+    let last: Option<sql.Rows> = .None
+    for out in move outs {
+        idx += 1u64
+        if idx == n {
+            match out {
+                sql.BatchOut.Rows { rows } => { last = .Some(move rows) },
+                sql.BatchOut.Exec { changes: _ } => {},
+            }
+        }
+    }
+    match last {
+        .Some(rows) => rows,
+        .None => fail AppError.Internal { detail: "unexpected exec result" },
+    }
+}
+
+/// Runs a pipeline outside an explicit transaction (autocommit pipeline).
+pub fn db_run_batch_auto(ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<Vec<sql.BatchOut>, sql.Error> = try { sql.Db.run_batch(sql.TxScope.Auto, ops)? }
+    match r {
+        .Ok(outs) => outs,
         .Err(e) => fail map_pg_err(e),
     }
 }

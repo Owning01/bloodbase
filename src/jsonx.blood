@@ -180,6 +180,55 @@ fn json_ct_ok(ct: str) -> bool {
     false
 }
 
+/// Removes insignificant whitespace outside JSON strings (PostgreSQL jsonb text
+/// formats objects with spaces after ':' and ','; Rust serde_json emits compact JSON).
+pub fn json_minify(raw: str) -> str {
+    let bs: [u8] = raw
+    let n: u64 = bs.len()
+    let out: str = std.text.with_capacity(n)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    while i < n {
+        let b: u8 = bs[i]
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == 92u8 {
+                esc = true
+            } else if b == 34u8 {
+                in_str = false
+            }
+            i += 1u64
+        } else if b == 34u8 {
+            in_str = true
+            i += 1u64
+        } else if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if i > start {
+                out.push(raw[start..i])
+            }
+            let j: u64 = i + 1u64
+            while j < n {
+                let c: u8 = bs[j]
+                if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+                    j += 1u64
+                } else {
+                    break
+                }
+            }
+            i = j
+            start = j
+        } else {
+            i += 1u64
+        }
+    }
+    if start < n {
+        out.push(raw[start..n])
+    }
+    out
+}
+
 /// Mirrors axum's Json extractor: requires a JSON content type before parsing.
 pub fn json_body_value(req: http.Request) -> std.json.Value fails { AppError } {
     let ct: str = match req.header("content-type") {
@@ -190,12 +239,17 @@ pub fn json_body_value(req: http.Request) -> std.json.Value fails { AppError } {
         fail AppError.PlainText { status: 415u16, msg: "Expected request with `Content-Type: application/json`" }
     }
     let bytes: [u8] = req.body_bytes()
-    let syn: Option<str> = serde_json_syntax_error(bytes)
-    match syn {
-        .Some(m) => fail AppError.PlainText { status: 400u16, msg: "Failed to parse the request body as JSON: ${m}" },
-        .None => {},
+    let pr: std.Result<std.json.Value, std.json.Bad> = try std.json.Value.parse_bytes(bytes)
+    match pr {
+        .Ok(v) => v,
+        .Err(_) => {
+            let syn: Option<str> = serde_json_syntax_error(bytes)
+            match syn {
+                .Some(m) => fail AppError.PlainText { status: 400u16, msg: "Failed to parse the request body as JSON: ${m}" },
+                .None => fail AppError.BadRequest { msg: "invalid JSON body" },
+            }
+        },
     }
-    parse_json_value(req.body_bytes())?
 }
 
 @derive(Eq, Show)

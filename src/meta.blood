@@ -193,13 +193,18 @@ pub fn meta_clear_auth_failures(meta_path: str, project_id: str, email_hash: str
     let _ = meta_exec("DELETE FROM auth_lockouts WHERE project_id = ? AND email_hash = ?", [sql.text(project_id), sql.text(email_hash)])?
 }
 
-pub fn meta_audit(meta_path: str, actor: str, action: str, project_id: Option<str>, detail: Option<str>, ip: Option<str>) -> bool needs { WorkerHost, MetaDb }  {
+pub fn meta_audit_sync(meta_path: str, actor: str, action: str, project_id: Option<str>, detail: Option<str>, ip: Option<str>) -> bool needs { WorkerHost, MetaDb }  {
     let now: str = now_rfc3339()
     let r: std.Result<i64, AppError> = try { .Ok(meta_exec("INSERT INTO audit_log (at, actor, action, project_id, detail, ip) VALUES (?, ?, ?, ?, ?, ?)", [sql.text(now), sql.text(actor), sql.text(action), opt_text(project_id), opt_text(detail), opt_text(ip)])?) } catch { e => .Err(move e) }
     match r {
         .Ok(_) => true,
         .Err(_) => false,
     }
+}
+
+pub fn meta_audit(state: AppState, actor: str, action: str, project_id: Option<str>, detail: Option<str>, ip: Option<str>) -> bool needs { WorkerHost, MetaDb } {
+    let mp: str = state.meta_path.clone()
+    meta_audit_sync(mp, actor, action, project_id, detail, ip)
 }
 
 pub fn meta_list_audit(meta_path: str, limit: i64, offset: i64, project_id: Option<str>) -> Vec<AuditRow> needs { WorkerHost, MetaDb } fails { AppError }  {
@@ -230,7 +235,7 @@ test "meta lockout roundtrip" {
         assert meta_count_active_projects(path)? == 1i64
         assert (meta_get_project(path, "id1")?) is .Some(_)
         assert (meta_get_project_by_slug(path, "demo")?) is .Some(_)
-        meta_audit(path, "admin", "test", .Some("id1"), .Some("detail"), .Some("127.0.0.1"))
+        let _ = meta_audit_sync(path, "admin", "test", .Some("id1"), .Some("detail"), .Some("127.0.0.1"))
         let rows = meta_list_audit(path, 10i64, 0i64, .None)?
         assert rows.len() == 1u64
         assert rows[0].action == "test"

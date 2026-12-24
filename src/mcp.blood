@@ -29,13 +29,7 @@ fn require_mcp(state: AppState, req: http.Request) -> std.Result<McpAccess, AppE
 }
 
 pub fn h_mcp_info() -> http.Response {
-    let pairs: Vec<(str, std.json.Value)> = Vec.new()
-    pairs.push(("name", jstr("rustbase")))
-    pairs.push(("version", jstr("0.1.0")))
-    pairs.push(("transport", jstr("streamable-http")))
-    pairs.push(("protocol", jstr(PROTOCOL_VERSION)))
-    pairs.push(("endpoint", jstr("/mcp")))
-    http.Response.json(200u16, jobj(move pairs))
+    http.Response.text(200u16, "{\"name\":\"rustbase\",\"version\":\"0.1.0\",\"transport\":\"streamable-http\",\"protocol\":\"2025-06-18\",\"endpoint\":\"/mcp\"}").with_content_type("application/json")
 }
 
 fn rpc_error(id: std.json.Value, code: i64, message: str) -> std.json.Value {
@@ -183,9 +177,9 @@ fn resolve_runtime_ctx(state: AppState, args: std.json.Value, access: McpAccess)
     let pid: Option<str> = jget_str(args, "project_id")
     let pslug: Option<str> = jget_str(args, "project")
     let proj: ProjectCtx = match pid {
-        .Some(id) => load_project_by_id(state.meta_path, state.master_key, id)?,
+        .Some(id) => load_project_by_id(state, id)?,
         .None => match pslug {
-            .Some(slug) => load_project_by_slug(state.meta_path, state.master_key, slug)?,
+            .Some(slug) => load_project_by_slug(state, slug)?,
             .None => fail AppError.BadRequest { msg: "project_id or project (slug) is required" },
         },
     }
@@ -226,9 +220,12 @@ fn runtime_tool_inner(state: AppState, proj: ProjectCtx, args: std.json.Value, n
         let query: str = required_str(args, "sql")?
         let read_only: bool = jget_bool(args, "read_only") ?? true
         let out: std.json.Value = execute_sql(proj, query, read_only)?
+        if !read_only {
+            rest_coltypes_invalidate(state)
+        }
         let audit_sql: str = take_chars(redact_sql_literals(query), 500u64)
         let action: str = if read_only { "sql.read" } else { "sql.write" }
-        let _ = meta_audit(state.meta_path, "mcp", action, .Some(proj.project.id.clone()), .Some(audit_sql), .None)
+        let _ = meta_audit(state, "mcp", action, .Some(proj.project.id.clone()), .Some(audit_sql), .None)
         return out
     }
     if name == "apply_migration" {
@@ -352,7 +349,7 @@ fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess
     if name == "project_info" {
         let project: Project = resolve_project(state, args, access)?
         let value: std.json.Value = project_json(project, state.config.public_url)
-        let rt_r: std.Result<ProjectCtx, AppError> = try { load_project_by_id(state.meta_path, state.master_key, project.id)? }
+        let rt_r: std.Result<ProjectCtx, AppError> = try { load_project_by_id(state, project.id)? }
         match rt_r {
             .Ok(proj) => {
                 let ci: std.json.Value = connection_info(proj, state.config.public_url)
@@ -365,7 +362,7 @@ fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess
     if name == "list_migrations" {
         let project: Project = resolve_project(state, args, access)?
         let rt_res: std.Result<std.json.Value, AppError> = try {
-            let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, project.id)?
+            let proj: ProjectCtx = load_project_by_id(state, project.id)?
             list_project_migrations_json(state, proj)?
         }
         match rt_res {
@@ -483,12 +480,7 @@ fn handle_one(state: AppState, request: std.json.Value, access: McpAccess) -> Op
         let call_res: std.Result<std.json.Value, AppError> = try { call_tool(state, name, arguments, access)? }
         match call_res {
             .Ok(value) => {
-                let encoded: str = value.encode()
-                let pretty: std.Result<str, std.json.Bad> = try { std.json.format_pretty(encoded)? }
-                let text: str = match pretty {
-                    .Ok(v) => v,
-                    .Err(_) => encoded.clone(),
-                }
+                let text: str = std.json.encode_pretty(value)
                 tool_result_json(text, false)
             },
             .Err(err) => tool_result_json(err.public_message().clone(), true),

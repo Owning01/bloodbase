@@ -41,32 +41,83 @@ pub fn project_pg_admin_url(master_key: [u8; 32], project: Project) -> Option<st
     }
 }
 
-pub fn load_project_by_id(meta_path: str, master_key: [u8; 32], id: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
-    let project: Project = match meta_get_project(meta_path, id)? {
+fn project_cache_get(state: AppState, key: str) -> Option<ProjectCtx> {
+    std.sync.Shared.with_mutex<Map<str, ProjectCtx>, Option<ProjectCtx>>(state.projects, |mut m: Map<str, ProjectCtx>| -> Option<ProjectCtx> {
+        m.get_cloned(key)
+    })
+}
+
+fn project_cache_put(state: AppState, ctx: ProjectCtx) {
+    let kid: str = "i:${ctx.project.id}"
+    let kslug: str = "s:${ctx.project.slug}"
+    std.sync.Shared.with_mutex<Map<str, ProjectCtx>, ()>(state.projects, |mut m: Map<str, ProjectCtx>| {
+        m.insert(kid.clone(), ctx.clone())
+        m.insert(kslug.clone(), ctx.clone())
+    })
+}
+
+pub fn project_cache_invalidate(state: AppState, id: str, slug: str) {
+    std.sync.Shared.with_mutex<Map<str, ProjectCtx>, ()>(state.projects, |mut m: Map<str, ProjectCtx>| {
+        let _ = m.remove("i:${id}")
+        let _ = m.remove("s:${slug}")
+    })
+}
+
+pub fn project_cache_peek_by_slug(state: AppState, slug: str) -> Option<ProjectCtx> {
+    project_cache_get(state, "s:${slug}")
+}
+
+fn project_ctx_build(master_key: [u8; 32], move project: Project) -> ProjectCtx fails { AppError } {
+    let dsn: str = project_dsn(master_key, project)?
+    let jwt_secret: [u8; 32] = decode_jwt_secret(master_key, project)?
+    let settings: ProjectSettings = project.settings()
+    ProjectCtx { project: project, jwt_secret: jwt_secret, settings: settings, dsn: dsn }
+}
+
+pub fn load_project_by_id(state: AppState, id: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
+    match project_cache_get(state, "i:${id}") {
+        .Some(c) => return c,
+        .None => {},
+    }
+    let project: Project = match meta_get_project(state.meta_path, id)? {
         .Some(p) => p,
         .None => fail AppError.NotFound { msg: "project ${id} not found" },
     }
     if project.status != "active" {
         fail AppError.Upstream { msg: "project ${project.slug} is ${project.status}" }
     }
-    let dsn: str = project_dsn(master_key, project)?
-    let jwt_secret: [u8; 32] = decode_jwt_secret(master_key, project)?
-    let settings: ProjectSettings = project.settings()
-    ProjectCtx { project, jwt_secret, settings, dsn }
+    let ctx: ProjectCtx = project_ctx_build(state.master_key, move project)?
+    project_cache_put(state, ctx.clone())
+    ctx
 }
 
-pub fn load_project_by_slug(meta_path: str, master_key: [u8; 32], slug: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
-    let project: Project = match meta_get_project_by_slug(meta_path, slug)? {
+pub fn load_project_by_slug(state: AppState, slug: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
+    match project_cache_get(state, "s:${slug}") {
+        .Some(c) => return c,
+        .None => {},
+    }
+    let project: Project = match meta_get_project_by_slug(state.meta_path, slug)? {
         .Some(p) => p,
         .None => fail AppError.NotFound { msg: "project ${slug} not found" },
     }
     if project.status != "active" {
         fail AppError.Upstream { msg: "project ${project.slug} is ${project.status}" }
     }
-    let dsn: str = project_dsn(master_key, project)?
-    let jwt_secret: [u8; 32] = decode_jwt_secret(master_key, project)?
-    let settings: ProjectSettings = project.settings()
-    ProjectCtx { project, jwt_secret, settings, dsn }
+    let ctx: ProjectCtx = project_ctx_build(state.master_key, move project)?
+    project_cache_put(state, ctx.clone())
+    ctx
+}
+
+pub fn load_project_by_slug_opt(state: AppState, slug: str) -> Option<ProjectCtx> needs { WorkerHost, MetaDb } {
+    match project_cache_get(state, "s:${slug}") {
+        .Some(c) => return .Some(c),
+        .None => {},
+    }
+    let r: std.Result<ProjectCtx, AppError> = try { load_project_by_slug(state, slug)? }
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
 }
 
 pub fn project_open_pool(dsn: str) -> sql.pg.Pool fails { AppError } {
@@ -199,7 +250,7 @@ pub fn claims_json_opt(c: Option<Claims>) -> str {
     }
 }
 
-pub fn tx_set_context(tx_id: u64, slug: str, ctx: AuthContext) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn tx_context_ops(slug: str, ctx: AuthContext) -> Vec<sql.BatchOp> {
     let role: str = DbRole.db_role(ctx.role, slug)
     let role_i: str = quote_ident(role)
     let claims_json: str = claims_json_opt(ctx.claims)
@@ -212,15 +263,25 @@ pub fn tx_set_context(tx_id: u64, slug: str, ctx: AuthContext) -> () needs { sql
         .Some(v) => v.clone(),
         .None => "",
     }
-    let ops: Vec<sql.BatchOp> = Vec.with_capacity<sql.BatchOp>(7u64)
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL ROLE ${role_i}", params: [], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL search_path = public, auth, storage", params: [], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL statement_timeout = '15s'", params: [], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claims', $1, true)", params: [sql.text(claims_json)], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.sub', $1, true)", params: [sql.text(sub)], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.role', $1, true)", params: [sql.text(rstr)], stmt_id: 0u64 })
-    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.email', $1, true)", params: [sql.text(email)], stmt_id: 0u64 })
+    let ops: Vec<sql.BatchOp> = Vec.with_capacity<sql.BatchOp>(4u64)
+    let role_sql: str = "SET LOCAL ROLE ${role_i}"
+    let sp_sql: str = "SET LOCAL search_path = public, auth, storage"
+    let to_sql: str = "SET LOCAL statement_timeout = '15s'"
+    let cfg_sql: str = "SELECT set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true), set_config('request.jwt.claim.role', $3, true), set_config('request.jwt.claim.email', $4, true)"
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: role_sql.clone(), params: [], stmt_id: sql_stmt_id(role_sql.clone()) })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: sp_sql.clone(), params: [], stmt_id: sql_stmt_id(sp_sql.clone()) })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: to_sql.clone(), params: [], stmt_id: sql_stmt_id(to_sql.clone()) })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: cfg_sql.clone(), params: [sql.text(claims_json), sql.text(sub), sql.text(rstr), sql.text(email)], stmt_id: sql_stmt_id(cfg_sql.clone()) })
+    ops
+}
+
+pub fn tx_set_context(tx_id: u64, slug: str, ctx: AuthContext) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let ops: Vec<sql.BatchOp> = tx_context_ops(slug, ctx)
     db_tx_run_batch(tx_id, ops.view_of())?
+}
+
+pub fn tx_context_count() -> u64 {
+    4u64
 }
 
 pub fn tx_begin_service() -> u64 needs { sql.Db, sql.pg.Pg } fails { AppError } {

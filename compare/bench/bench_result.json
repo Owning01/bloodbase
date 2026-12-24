@@ -3,104 +3,104 @@
   "label": "blood",
   "healthz": {
    "n": 300,
-   "mean_ms": 0.249,
-   "p50_ms": 0.235,
-   "p95_ms": 0.36,
-   "p99_ms": 0.432,
-   "min_ms": 0.165,
-   "max_ms": 0.458,
-   "rps": 4015.4
+   "mean_ms": 0.338,
+   "p50_ms": 0.329,
+   "p95_ms": 0.444,
+   "p99_ms": 0.489,
+   "min_ms": 0.245,
+   "max_ms": 0.568,
+   "rps": 2961.8
   },
   "admin_list_projects": {
    "n": 200,
-   "mean_ms": 0.308,
-   "p50_ms": 0.308,
-   "p95_ms": 0.42,
-   "p99_ms": 0.512,
-   "min_ms": 0.191,
-   "max_ms": 0.514,
-   "rps": 3250.9
+   "mean_ms": 0.4,
+   "p50_ms": 0.393,
+   "p95_ms": 0.503,
+   "p99_ms": 0.574,
+   "min_ms": 0.299,
+   "max_ms": 0.584,
+   "rps": 2501.9
   },
   "rest_select_200": {
    "n": 150,
-   "mean_ms": 2.455,
-   "p50_ms": 2.37,
-   "p95_ms": 3.098,
-   "p99_ms": 3.529,
-   "min_ms": 1.846,
-   "max_ms": 3.618,
-   "rps": 407.3
+   "mean_ms": 1.792,
+   "p50_ms": 1.731,
+   "p95_ms": 2.283,
+   "p99_ms": 2.461,
+   "min_ms": 1.392,
+   "max_ms": 2.621,
+   "rps": 557.9
   },
   "rest_insert_1": {
    "n": 80,
-   "mean_ms": 3.3,
-   "p50_ms": 3.203,
-   "p95_ms": 4.242,
-   "p99_ms": 4.82,
-   "min_ms": 2.635,
-   "max_ms": 4.82,
-   "rps": 303.0
+   "mean_ms": 2.186,
+   "p50_ms": 2.142,
+   "p95_ms": 2.58,
+   "p99_ms": 2.89,
+   "min_ms": 1.855,
+   "max_ms": 2.89,
+   "rps": 457.4
   },
   "rest_filter": {
    "n": 80,
-   "mean_ms": 2.84,
-   "p50_ms": 2.665,
-   "p95_ms": 3.9,
-   "p99_ms": 4.67,
-   "min_ms": 1.963,
-   "max_ms": 4.67,
-   "rps": 352.2
+   "mean_ms": 1.576,
+   "p50_ms": 1.524,
+   "p95_ms": 1.876,
+   "p99_ms": 2.008,
+   "min_ms": 1.273,
+   "max_ms": 2.008,
+   "rps": 634.4
   },
   "mcp_run_sql": {
    "n": 50,
-   "mean_ms": 1.633,
-   "p50_ms": 1.601,
-   "p95_ms": 2.229,
-   "p99_ms": 2.485,
-   "min_ms": 1.139,
-   "max_ms": 2.485,
-   "rps": 612.3
+   "mean_ms": 1.519,
+   "p50_ms": 1.489,
+   "p95_ms": 1.847,
+   "p99_ms": 1.956,
+   "min_ms": 1.224,
+   "max_ms": 1.956,
+   "rps": 658.3
   },
   "rest_concurrent_8x20": {
    "n": 160,
-   "mean_ms": 2.991,
-   "p50_ms": 2.558,
-   "p95_ms": 4.497,
-   "p99_ms": 11.728,
-   "min_ms": 1.818,
-   "max_ms": 11.947,
-   "rps": 334.3,
-   "wall_s": 0.064,
+   "mean_ms": 2.816,
+   "p50_ms": 2.373,
+   "p95_ms": 4.101,
+   "p99_ms": 12.342,
+   "min_ms": 1.318,
+   "max_ms": 12.859,
+   "rps": 355.1,
+   "wall_s": 0.06,
    "total": 160,
-   "throughput_rps": 2487.4
+   "throughput_rps": 2660.0
   },
   "mcp_sleep_0.3_single": {
-   "mean_ms": 302.6
+   "mean_ms": 302.9
   },
   "mcp_sleep_0.3_concurrent_8": {
    "n": 8,
-   "mean_ms": 304.881,
-   "p50_ms": 305.019,
-   "p95_ms": 305.869,
-   "p99_ms": 305.869,
-   "min_ms": 303.458,
-   "max_ms": 305.869,
+   "mean_ms": 304.734,
+   "p50_ms": 304.728,
+   "p95_ms": 305.434,
+   "p99_ms": 305.434,
+   "min_ms": 303.963,
+   "max_ms": 305.434,
    "rps": 3.3,
    "wall_s": 0.308,
    "total": 8,
    "throughput_rps": 26.0
   },
   "storage_upload_1mb": {
-   "mean_ms": 24.2,
+   "mean_ms": 11.6,
    "n": 3
   },
   "storage_download_1mb": {
-   "mean_ms": 4.6,
+   "mean_ms": 5.1,
    "n": 5
   },
   "mem": {
-   "rss_mb": 35.0,
-   "peak_rss_mb": 35.0
+   "peak_rss_mb": 32.9,
+   "rss_mb": 32.9
   }
  },
  "rust": {
