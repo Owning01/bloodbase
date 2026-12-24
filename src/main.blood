@@ -33,7 +33,7 @@ fn cli_error_text(e: AppError) -> str {
 
 fn cli_meta_check(meta_path: str) -> () needs { std.sys.Host } fails { AppError } {
     meta_init(meta_path)?
-    meta_health(meta_path)?
+    meta_health_cli(meta_path)?
 }
 
 fn cli_help() needs { std.sys.Stdio } {

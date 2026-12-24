@@ -122,7 +122,7 @@ pub fn decode_rows_opt<T: sql.Row>(rows: sql.Rows) -> Option<T> fails { AppError
     }
 }
 
-fn scalar_from_rows<T: sql.FromVal>(rows: sql.Rows) -> T fails { AppError } {
+pub fn scalar_from_rows<T: sql.FromVal>(rows: sql.Rows) -> T fails { AppError } {
     let n: u64 = rows.items.len()
     if n == 0u64 { fail AppError.Internal { detail: "row not found" } }
     if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
@@ -135,7 +135,7 @@ fn scalar_from_rows<T: sql.FromVal>(rows: sql.Rows) -> T fails { AppError } {
     }
 }
 
-fn scalar_opt_from_rows<T: sql.FromVal>(rows: sql.Rows) -> Option<T> fails { AppError } {
+pub fn scalar_opt_from_rows<T: sql.FromVal>(rows: sql.Rows) -> Option<T> fails { AppError } {
     let n: u64 = rows.items.len()
     if n == 0u64 { return .None }
     if n > 1u64 { fail AppError.Internal { detail: "more than one row returned" } }
@@ -188,6 +188,17 @@ pub fn db_returning_one<T: sql.Row>(s: str, params: [sql.Val]) -> T needs { sql.
 pub fn db_returning_opt<T: sql.Row>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db, sql.pg.Pg } fails { AppError } {
     let rows: sql.Rows = db_rows(sql.TxScope.Auto, sql.BatchKind.Returning, s, params)?
     decode_rows_opt<T>(rows)?
+}
+
+/// Runs a pipeline of operations inside a transaction in a single round trip.
+pub fn db_tx_run_batch(tx_id: u64, ops: [sql.BatchOp]) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
+    let r: std.Result<Vec<sql.BatchOut>, sql.Error> = try { sql.Db.run_batch(sql.TxScope.In(tx_id), ops)? }
+    match r {
+        .Ok(outs) => {
+            let _ = outs.len()
+        },
+        .Err(e) => fail map_pg_err(e),
+    }
 }
 
 pub fn db_tx_exec(tx_id: u64, s: str, params: [sql.Val]) -> i64 needs { sql.Db, sql.pg.Pg } fails { AppError } {

@@ -1,18 +1,29 @@
 namespace bloodbase
 
+/// Shareable host services available to worker lanes (no Signals/Tty/Unix/Env).
+pub bundle WorkerHost = { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Stdio, std.sys.Random, std.sys.TlsRoots }
+
+/// One cached per-project PostgreSQL pool.
+pub struct PoolEntry {
+    pub pid: str,
+    pub pool: sql.pg.Pool,
+}
+
 /// Process-wide application state shared by every handler.
 pub struct AppState {
     pub config: Config,
     pub meta_path: str,
     pub master_key: [u8; 32],
     pub state: std.sync.Shared<std.sync.Mutex<ServerState>>,
+    pub pools: std.sync.Shared<std.sync.Mutex<Vec<PoolEntry>>>,
 }
 
 pub fn app_state_new(config: Config) -> AppState {
     let meta_path: str = config.meta_path.clone()
     let master_key: [u8; 32] = config.master_key
     let sh: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex<ServerState>(server_state_new())
-    AppState { config: config.clone(), meta_path: meta_path, master_key: master_key, state: sh }
+    let pools: std.sync.Shared<std.sync.Mutex<Vec<PoolEntry>>> = std.sync.Shared.new_mutex<Vec<PoolEntry>>(Vec.new_linear<PoolEntry>())
+    AppState { config: config.clone(), meta_path: meta_path, master_key: master_key, state: sh, pools: pools }
 }
 
 pub fn state_auth_event(state: AppState) {
@@ -37,22 +48,28 @@ pub fn state_observe(state: AppState, method: str, status: u16, ms: u64) {
     })
 }
 
-pub fn state_rate_check(state: AppState, key: str, per_minute: u64) -> bool needs { std.sys.Host } {
+pub fn state_rate_check(state: AppState, key: str, per_minute: u64) -> bool needs { WorkerHost, MetaDb } {
     let now_ms: u64 = std.sys.Clock.now() / 1000000u64
     std.sync.Shared.with_mutex(state.state, |mut st: ServerState| -> bool {
         rate_check(mut st.rate, key, per_minute, now_ms)
     })
 }
 
-pub fn state_rate_sweep(state: AppState) needs { std.sys.Host } {
+pub fn state_rate_sweep(state: AppState) needs { WorkerHost, MetaDb } {
     let now_ms: u64 = std.sys.Clock.now() / 1000000u64
     std.sync.Shared.with_mutex(state.state, |mut st: ServerState| {
         rate_sweep(mut st.rate, 50000u64, now_ms)
     })
 }
 
-pub fn state_close(move state: AppState) {
-    let AppState { config: _c, meta_path: _m, master_key: _k, state: sh } = move state
+pub fn state_close(move state: AppState) needs { std.sys.Net, std.sys.Poll } {
+    let AppState { config: _c, meta_path: _m, master_key: _k, state: sh, pools } = move state
+    std.sync.Shared.release_mutex_with<Vec<PoolEntry>>(move pools, |move entries: Vec<PoolEntry>| {
+        Vec.drain_with<PoolEntry>(move entries, |move e: PoolEntry| {
+            let PoolEntry { pid: _p, pool } = move e
+            project_pool_dispose(move pool)
+        })
+    })
     std.sync.Shared.release_mutex<ServerState>(move sh)
 }
 

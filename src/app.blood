@@ -11,11 +11,11 @@ struct ReqInfo {
     start_ms: u64,
 }
 
-fn app_now_ms() -> u64 needs { std.sys.Host } {
+fn app_now_ms() -> u64 needs { WorkerHost, MetaDb } {
     std.sys.Clock.now() / 1000000u64
 }
 
-fn app_uuid_or_fallback() -> str needs { std.sys.Host } {
+fn app_uuid_or_fallback() -> str needs { WorkerHost, MetaDb } {
     let r: std.Result<str, AppError> = try { .Ok(random_uuid_v4()?) } catch { e => .Err(move e) }
     match r {
         .Ok(v) => v,
@@ -50,7 +50,7 @@ fn app_healthz() -> http.Response {
     http.Response.json(200u16, jobj(move pairs))
 }
 
-fn app_readyz(state: AppState) -> http.Response needs { std.sys.Host } {
+fn app_readyz(state: AppState) -> http.Response needs { WorkerHost, MetaDb } {
     let mr: std.Result<(), AppError> = try { .Ok(meta_health(state.meta_path)?) } catch { e => .Err(move e) }
     let meta_ok: bool = match mr {
         .Ok(_) => true,
@@ -68,7 +68,7 @@ fn app_readyz(state: AppState) -> http.Response needs { std.sys.Host } {
     }
 }
 
-fn app_metrics(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+fn app_metrics(state: AppState, req: http.Request) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let total: i64 = try { meta_count_projects(state.meta_path)? } catch { _ => 0i64 }
     let active: i64 = try { meta_count_active_projects(state.meta_path)? } catch { _ => 0i64 }
@@ -270,7 +270,7 @@ fn app_param(req: http.Request, idx: u64) -> str fails { AppError } {
     }
 }
 
-fn app_allowed_origins(state: AppState, path: str) -> Vec<str> needs { std.sys.Host } {
+fn app_allowed_origins(state: AppState, path: str) -> Vec<str> needs { WorkerHost, MetaDb } {
     if !path.starts_with("/p/") {
         return state.config.cors_origins.clone()
     }
@@ -343,14 +343,14 @@ fn app_rate_group(path: str) -> (str, u64) {
     ("default".clone(), 600u64)
 }
 
-fn app_info_put(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64, info: ReqInfo) {
-    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+fn app_info_put(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64, info: ReqInfo) {
+    std.sync.Shared.with_mutex<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
         m.insert(key, info.clone())
     })
 }
 
-fn app_info_begin(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64, now_ms: u64) {
-    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+fn app_info_begin(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64, now_ms: u64) {
+    std.sync.Shared.with_mutex<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
         match m.get_cloned(key) {
             .Some(info) => {
                 info.observe = true
@@ -362,26 +362,26 @@ fn app_info_begin(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64, now_ms: u6
     })
 }
 
-fn app_info_get(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64) -> Option<ReqInfo> {
-    std.sync.Mutex.with<Map<u64, ReqInfo>, Option<ReqInfo>>(infos, |mut m: Map<u64, ReqInfo>| -> Option<ReqInfo> {
+fn app_info_get(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64) -> Option<ReqInfo> {
+    std.sync.Shared.with_mutex<Map<u64, ReqInfo>, Option<ReqInfo>>(infos, |mut m: Map<u64, ReqInfo>| -> Option<ReqInfo> {
         m.get_cloned(key)
     })
 }
 
-fn app_info_remove(infos: std.sync.Mutex<Map<u64, ReqInfo>>, key: u64) {
-    std.sync.Mutex.with<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
+fn app_info_remove(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, key: u64) {
+    std.sync.Shared.with_mutex<Map<u64, ReqInfo>, ()>(infos, |mut m: Map<u64, ReqInfo>| {
         let _ = m.remove(key)
     })
 }
 
-fn app_pending_put(pending: std.sync.Mutex<Map<u64, WsPending>>, key: u64, pend: WsPending) {
-    std.sync.Mutex.with<Map<u64, WsPending>, ()>(pending, |mut m: Map<u64, WsPending>| {
+fn app_pending_put(pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, key: u64, pend: WsPending) {
+    std.sync.Shared.with_mutex<Map<u64, WsPending>, ()>(pending, |mut m: Map<u64, WsPending>| {
         m.insert(key, pend.clone())
     })
 }
 
-fn app_pending_take(pending: std.sync.Mutex<Map<u64, WsPending>>, key: u64) -> Option<WsPending> {
-    std.sync.Mutex.with<Map<u64, WsPending>, Option<WsPending>>(pending, |mut m: Map<u64, WsPending>| -> Option<WsPending> {
+fn app_pending_take(pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, key: u64) -> Option<WsPending> {
+    std.sync.Shared.with_mutex<Map<u64, WsPending>, Option<WsPending>>(pending, |mut m: Map<u64, WsPending>| -> Option<WsPending> {
         m.remove(key)
     })
 }
@@ -392,74 +392,82 @@ fn app_queue_push(queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, start: W
     })
 }
 
-fn app_exchange_close(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, move pending: std.sync.Mutex<Map<u64, WsPending>>, move infos: std.sync.Mutex<Map<u64, ReqInfo>>) {
-    let _p = std.sync.Mutex.into_inner<Map<u64, WsPending>>(move pending)
-    let _i = std.sync.Mutex.into_inner<Map<u64, ReqInfo>>(move infos)
+fn app_exchange_close(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, move pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, move infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>) needs { std.sys.Net, std.sys.Poll } {
     state_close(move state)
     std.sync.Shared.release_mutex<Vec<WsStart>>(move queue)
+    std.sync.Shared.release_mutex<Map<u64, WsPending>>(move pending)
+    std.sync.Shared.release_mutex<Map<u64, ReqInfo>>(move infos)
+}
+
+fn app_worker_close(move state: AppState, move pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, move infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>) needs { std.sys.Net, std.sys.Poll } {
+    state_close(move state)
+    std.sync.Shared.release_mutex<Map<u64, WsPending>>(move pending)
+    std.sync.Shared.release_mutex<Map<u64, ReqInfo>>(move infos)
 }
 
 pub fn app_register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-    b.add(http.Method.Get, "/", 1u32)?
-    b.add(http.Method.Get, "/app.js", 2u32)?
-    b.add(http.Method.Get, "/styles.css", 3u32)?
-    b.add(http.Method.Get, "/healthz", 4u32)?
-    b.add(http.Method.Get, "/readyz", 5u32)?
-    b.add(http.Method.Get, "/metrics", 6u32)?
-    b.add(http.Method.Get, "/mcp", 7u32)?
-    b.add(http.Method.Post, "/mcp", 8u32)?
+    let wplan: http.BodyPlan = http.BodyPlan.Worker {}
+    let iplan: http.BodyPlan = http.BodyPlan.Buffer {}
+    b.add_with_plan(http.Method.Get, "/", 1u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/app.js", 2u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/styles.css", 3u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/healthz", 4u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/readyz", 5u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/metrics", 6u32, iplan)?
+    b.add_with_plan(http.Method.Get, "/mcp", 7u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/mcp", 8u32, wplan)?
 
-    b.add(http.Method.Get, "/admin/v1/health", 10u32)?
-    b.add(http.Method.Get, "/admin/v1/projects", 11u32)?
-    b.add(http.Method.Post, "/admin/v1/projects", 12u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}", 13u32)?
-    b.add(http.Method.Patch, "/admin/v1/projects/{id}", 14u32)?
-    b.add(http.Method.Delete, "/admin/v1/projects/{id}", 15u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/tables", 16u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/tables/{schema}/{table}", 17u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/sql", 18u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/migrations", 19u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/migrations", 20u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/keys", 21u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/keys", 22u32)?
-    b.add(http.Method.Delete, "/admin/v1/projects/{id}/keys/{key_id}", 23u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/users", 24u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/users", 25u32)?
-    b.add(http.Method.Get, "/admin/v1/projects/{id}/buckets", 26u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/buckets", 27u32)?
-    b.add(http.Method.Post, "/admin/v1/projects/{id}/realtime/{table}", 28u32)?
-    b.add(http.Method.Get, "/admin/v1/audit", 29u32)?
-    b.add(http.Method.Get, "/admin/v1/mcp-config", 30u32)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/health", 10u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects", 11u32, iplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects", 12u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}", 13u32, wplan)?
+    b.add_with_plan(http.Method.Patch, "/admin/v1/projects/{id}", 14u32, wplan)?
+    b.add_with_plan(http.Method.Delete, "/admin/v1/projects/{id}", 15u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/tables", 16u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/tables/{schema}/{table}", 17u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/sql", 18u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/migrations", 19u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/migrations", 20u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/keys", 21u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/keys", 22u32, wplan)?
+    b.add_with_plan(http.Method.Delete, "/admin/v1/projects/{id}/keys/{key_id}", 23u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/users", 24u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/users", 25u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/projects/{id}/buckets", 26u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/buckets", 27u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/admin/v1/projects/{id}/realtime/{table}", 28u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/audit", 29u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/admin/v1/mcp-config", 30u32, wplan)?
 
-    b.add(http.Method.Post, "/p/{project}/auth/v1/signup", 40u32)?
-    b.add(http.Method.Post, "/p/{project}/auth/v1/signin", 41u32)?
-    b.add(http.Method.Post, "/p/{project}/auth/v1/refresh", 42u32)?
-    b.add(http.Method.Post, "/p/{project}/auth/v1/signout", 43u32)?
-    b.add(http.Method.Get, "/p/{project}/auth/v1/user", 44u32)?
-    b.add(http.Method.Patch, "/p/{project}/auth/v1/user", 45u32)?
-    b.add(http.Method.Get, "/p/{project}/auth/v1/health", 46u32)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/auth/v1/signup", 40u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/auth/v1/signin", 41u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/auth/v1/refresh", 42u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/auth/v1/signout", 43u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/auth/v1/user", 44u32, wplan)?
+    b.add_with_plan(http.Method.Patch, "/p/{project}/auth/v1/user", 45u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/auth/v1/health", 46u32, wplan)?
 
-    b.add(http.Method.Get, "/p/{project}/rest/v1/{table}", 50u32)?
-    b.add(http.Method.Post, "/p/{project}/rest/v1/{table}", 51u32)?
-    b.add(http.Method.Patch, "/p/{project}/rest/v1/{table}", 52u32)?
-    b.add(http.Method.Delete, "/p/{project}/rest/v1/{table}", 53u32)?
-    b.add(http.Method.Post, "/p/{project}/rest/v1/rpc/{function}", 54u32)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/rest/v1/{table}", 50u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/rest/v1/{table}", 51u32, wplan)?
+    b.add_with_plan(http.Method.Patch, "/p/{project}/rest/v1/{table}", 52u32, wplan)?
+    b.add_with_plan(http.Method.Delete, "/p/{project}/rest/v1/{table}", 53u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/rest/v1/rpc/{function}", 54u32, wplan)?
 
-    b.add(http.Method.Get, "/p/{project}/storage/v1/bucket", 60u32)?
-    b.add(http.Method.Post, "/p/{project}/storage/v1/bucket", 61u32)?
-    b.add(http.Method.Get, "/p/{project}/storage/v1/bucket/{bucket}", 62u32)?
-    b.add(http.Method.Delete, "/p/{project}/storage/v1/bucket/{bucket}", 63u32)?
-    b.add(http.Method.Get, "/p/{project}/storage/v1/object/list/{bucket}", 64u32)?
-    b.add(http.Method.Post, "/p/{project}/storage/v1/object/sign/{bucket}/*path", 65u32)?
-    b.add(http.Method.Get, "/p/{project}/storage/v1/object/{bucket}/*path", 66u32)?
-    b.add(http.Method.Post, "/p/{project}/storage/v1/object/{bucket}/*path", 67u32)?
-    b.add(http.Method.Delete, "/p/{project}/storage/v1/object/{bucket}/*path", 68u32)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/storage/v1/bucket", 60u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/storage/v1/bucket", 61u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/storage/v1/bucket/{bucket}", 62u32, wplan)?
+    b.add_with_plan(http.Method.Delete, "/p/{project}/storage/v1/bucket/{bucket}", 63u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/storage/v1/object/list/{bucket}", 64u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/storage/v1/object/sign/{bucket}/*path", 65u32, wplan)?
+    b.add_with_plan(http.Method.Get, "/p/{project}/storage/v1/object/{bucket}/*path", 66u32, wplan)?
+    b.add_with_plan(http.Method.Post, "/p/{project}/storage/v1/object/{bucket}/*path", 67u32, wplan)?
+    b.add_with_plan(http.Method.Delete, "/p/{project}/storage/v1/object/{bucket}/*path", 68u32, wplan)?
 
     let up: http.RoutePolicy = http.RoutePolicy { route_kind: http.RouteKind.Upgrade }
     b.add(http.Method.Get, "/p/{project}/realtime/v1/websocket", 70u32, up)?
 }
 
-fn app_public_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+fn app_public_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     match rid {
         1u32 => h_ui_index(),
         2u32 => h_ui_app_js(),
@@ -473,7 +481,7 @@ fn app_public_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Res
     }
 }
 
-fn app_admin_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+fn app_admin_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     match rid {
         10u32 => h_admin_health(state, req)?,
         11u32 => h_admin_list_projects(state, req)?,
@@ -555,7 +563,7 @@ fn app_admin_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Resp
     }
 }
 
-fn app_project_with_pool(state: AppState, proj: ProjectCtx, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+fn app_project_with_pool(state: AppState, proj: ProjectCtx, req: http.Request, rid: u32) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let params: Vec<(str, str)> = parse_query(req.query())
     match rid {
         40u32 => h_signup(state, proj, req)?,
@@ -623,44 +631,40 @@ fn app_project_with_pool(state: AppState, proj: ProjectCtx, req: http.Request, r
     }
 }
 
-fn app_project_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { std.sys.Host } fails { AppError } {
+fn app_project_dispatch(state: AppState, req: http.Request, rid: u32) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     if rid == 46u32 {
         return h_auth_health()
     }
     let slug: str = app_param(req, 0u64)?
     let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<http.Response, AppError> = try {
-        .Ok(provide { sql.pg.Pooled(pool) } { app_project_with_pool(state, proj, req, rid)? })
-    } catch { e => .Err(move e) }
+        provide { sql.pg.Pooled(pool) } {
+                app_project_with_pool(state, proj, req, rid)?
+        }
+    }
     match res {
-        .Ok(v) => {
-            project_close_pool(move pool)
-            v
-        },
-        .Err(e) => {
-            project_close_pool(move pool)
-            fail e
-        },
+        .Ok(v) => v,
+        .Err(e) => fail e,
     }
 }
 
-fn app_ws_dispatch(state: AppState, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host } fails { AppError } {
+fn app_ws_dispatch(state: AppState, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host, MetaDb } fails { AppError } {
     let slug: str = app_param(req, 0u64)?
     let proj: ProjectCtx = load_project_by_slug(state.meta_path, state.master_key, slug)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<(http.ResponseHead, WsPending), AppError> = try {
-        .Ok(provide { sql.pg.Pooled(pool) } { rt_ws_handler(state, proj, req)? })
-    } catch { e => .Err(move e) }
+        provide { sql.pg.Pooled(pool) } {
+                rt_ws_handler(state, proj, req)?
+        }
+    }
     match res {
-        .Ok(v) => {
-            project_close_pool(move pool)
-            v
-        },
-        .Err(e) => {
-            project_close_pool(move pool)
-            fail e
-        },
+        .Ok(v) => v,
+        .Err(e) => fail e,
     }
 }
 
@@ -731,9 +735,102 @@ fn app_ws_extract_verdict(method: str, conn: Option<str>, upgrade: Option<str>, 
     .None
 }
 
-priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>): http.Exchange needs { std.sys.Host } {
-    let pending: std.sync.Mutex<Map<u64, WsPending>> = std.sync.Mutex.new<Map<u64, WsPending>>(Map.new<u64, WsPending>())
-    let infos: std.sync.Mutex<Map<u64, ReqInfo>> = std.sync.Mutex.new<Map<u64, ReqInfo>>(Map.new<u64, ReqInfo>())
+fn app_pre_route(infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, meta: http.RequestMeta, mut req: http.Request) -> Option<http.Outcome> needs { WorkerHost, MetaDb } {
+    app_info_begin(infos, meta.request_id, app_now_ms())
+    if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
+        let rawp: str = std.text.from_utf8_lossy(req.path()).clone()
+        if app_has_dot_segment(rawp.clone()) {
+            let rm: str = http.method_name(req.method())
+            let hit: AppRawHit = app_raw_route(rm.clone(), rawp.clone())
+            if hit.allow != "" {
+                if hit.rid == http.NO_ROUTE {
+                    if rm == "HEAD" && rawp.ends_with("/realtime/v1/websocket") {
+                        return .Some(http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`")))
+                    }
+                    return .Some(http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", hit.allow)))
+                }
+                req.route_id = hit.rid
+                req.match_status = 200u16
+                req.pattern = hit.pattern.clone()
+                req.allow = hit.allow.clone()
+            }
+        }
+    }
+    if req.match_status == 405u16 {
+        let method405: str = http.method_name(req.method())
+        let path405: str = std.text.from_utf8_lossy(req.path()).clone()
+        if method405 == "HEAD" && path405.ends_with("/realtime/v1/websocket") {
+            return .Some(http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`")))
+        }
+        let allow: str = app_axum_allow(req.allow.clone(), path405)
+        return .Some(http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", allow)))
+    }
+    if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
+        return .Some(http.Outcome.Reply(app_not_found()))
+    }
+    Option.None
+}
+
+fn app_handle_ws(state: AppState, pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { std.sys.Host, MetaDb } {
+    let wm: str = http.method_name(req.method())
+    let wc: Option<str> = req.header("connection")
+    let wu: Option<str> = req.header("upgrade")
+    let wk: Option<str> = req.header("sec-websocket-key")
+    let wv: Option<str> = req.header("sec-websocket-version")
+    match app_ws_extract_verdict(wm, wc, wu, wk, wv) {
+        .Some(rej) => return http.Outcome.Reply(rej),
+        .None => {},
+    }
+    let wr: std.Result<(http.ResponseHead, WsPending), AppError> = try { .Ok(app_ws_dispatch(state, req)?) } catch { e => .Err(move e) }
+    match wr {
+        .Ok(pair) => {
+            let (head, pend): (http.ResponseHead, WsPending) = pair
+            app_pending_put(pending, meta.request_id, pend)
+            return http.Outcome.Upgrade { head: head, flight: http.FlightId.new(meta.request_id) }
+        },
+        .Err(e) => {
+            app_log_error(e.clone())
+            return http.Outcome.Reply(error_response(e))
+        },
+    }
+}
+
+fn app_handle_outcome(state: AppState, infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>, meta: http.RequestMeta, mut req: http.Request) -> http.Outcome needs { WorkerHost, MetaDb } {
+    let rid: u32 = req.route_id
+    if rid >= 1u32 && rid <= 8u32 {
+        let rr: std.Result<http.Response, AppError> = try { .Ok(app_public_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+        match rr {
+            .Ok(resp) => return http.Outcome.Reply(resp),
+            .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+        }
+    }
+    if rid >= 10u32 && rid <= 30u32 {
+        let rr: std.Result<http.Response, AppError> = try { .Ok(app_admin_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+        match rr {
+            .Ok(resp) => return http.Outcome.Reply(resp),
+            .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+        }
+    }
+    if rid >= 40u32 && rid <= 68u32 {
+        let rr: std.Result<http.Response, AppError> = try { .Ok(app_project_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
+        match rr {
+            .Ok(resp) => return http.Outcome.Reply(resp),
+            .Err(e) => {
+                app_log_error(e.clone())
+                return http.Outcome.Reply(error_response(e))
+            },
+        }
+    }
+    http.Outcome.Reply(app_not_found())
+}
+
+priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>, move pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, move infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>): http.Exchange needs { std.sys.Host, MetaDb } {
     defer app_exchange_close(move state, move queue, move pending, move infos)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -748,9 +845,11 @@ priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync
             .Some(v) => if v.is_empty() { app_uuid_or_fallback() } else { v.clone() },
             .None => app_uuid_or_fallback(),
         }
-        let allowed_list: Vec<str> = app_allowed_origins(state, path.clone())
         let cors_allowed: bool = match origin_opt {
-            .Some(o) => app_origin_allowed(allowed_list, o),
+            .Some(o) => {
+                let allowed_list: Vec<str> = app_allowed_origins(state, path.clone())
+                app_origin_allowed(allowed_list, o)
+            },
             .None => false,
         }
         let is_preflight: bool = req.method() is http.Method.Options && origin_opt is .Some(_)
@@ -829,93 +928,14 @@ priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        app_info_begin(infos, meta.request_id, app_now_ms())
-        if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
-            let rawp: str = std.text.from_utf8_lossy(req.path()).clone()
-            if app_has_dot_segment(rawp.clone()) {
-                let rm: str = http.method_name(req.method())
-                let hit: AppRawHit = app_raw_route(rm.clone(), rawp.clone())
-                if hit.allow != "" {
-                    if hit.rid == http.NO_ROUTE {
-                        if rm == "HEAD" && rawp.ends_with("/realtime/v1/websocket") {
-                            return http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`"))
-                        }
-                        return http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", hit.allow))
-                    }
-                    req.route_id = hit.rid
-                    req.match_status = 200u16
-                    req.pattern = hit.pattern.clone()
-                    req.allow = hit.allow.clone()
-                }
-            }
+        match app_pre_route(infos, meta, mut req) {
+            .Some(o) => return o,
+            .None => {},
         }
-        if req.match_status == 405u16 {
-            let method405: str = http.method_name(req.method())
-            let path405: str = std.text.from_utf8_lossy(req.path()).clone()
-            if method405 == "HEAD" && path405.ends_with("/realtime/v1/websocket") {
-                return http.Outcome.Reply(http.Response.text(405u16, "Request method must be `GET`"))
-            }
-            let allow: str = app_axum_allow(req.allow.clone(), path405)
-            return http.Outcome.Reply(http.Response.empty(405u16).with_content_type("").with_header("Allow", allow))
+        if req.route_id == 70u32 {
+            return app_handle_ws(state, pending, meta, mut req)
         }
-        if req.match_status == 404u16 || req.route_id == http.NO_ROUTE {
-            return http.Outcome.Reply(app_not_found())
-        }
-        let rid: u32 = req.route_id
-        if rid >= 1u32 && rid <= 8u32 {
-            let rr: std.Result<http.Response, AppError> = try { .Ok(app_public_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
-            match rr {
-                .Ok(resp) => return http.Outcome.Reply(resp),
-                .Err(e) => {
-                app_log_error(e.clone())
-                return http.Outcome.Reply(error_response(e))
-            },
-            }
-        }
-        if rid >= 10u32 && rid <= 30u32 {
-            let rr: std.Result<http.Response, AppError> = try { .Ok(app_admin_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
-            match rr {
-                .Ok(resp) => return http.Outcome.Reply(resp),
-                .Err(e) => {
-                app_log_error(e.clone())
-                return http.Outcome.Reply(error_response(e))
-            },
-            }
-        }
-        if rid >= 40u32 && rid <= 68u32 {
-            let rr: std.Result<http.Response, AppError> = try { .Ok(app_project_dispatch(state, req, rid)?) } catch { e => .Err(move e) }
-            match rr {
-                .Ok(resp) => return http.Outcome.Reply(resp),
-                .Err(e) => {
-                app_log_error(e.clone())
-                return http.Outcome.Reply(error_response(e))
-            },
-            }
-        }
-        if rid == 70u32 {
-            let wm: str = http.method_name(req.method())
-            let wc: Option<str> = req.header("connection")
-            let wu: Option<str> = req.header("upgrade")
-            let wk: Option<str> = req.header("sec-websocket-key")
-            let wv: Option<str> = req.header("sec-websocket-version")
-            match app_ws_extract_verdict(wm, wc, wu, wk, wv) {
-                .Some(rej) => return http.Outcome.Reply(rej),
-                .None => {},
-            }
-            let wr: std.Result<(http.ResponseHead, WsPending), AppError> = try { .Ok(app_ws_dispatch(state, req)?) } catch { e => .Err(move e) }
-            match wr {
-                .Ok(pair) => {
-                    let (head, pend): (http.ResponseHead, WsPending) = pair
-                    app_pending_put(pending, meta.request_id, pend)
-                    return http.Outcome.Upgrade { head: head, flight: http.FlightId.new(meta.request_id) }
-                },
-                .Err(e) => {
-                app_log_error(e.clone())
-                return http.Outcome.Reply(error_response(e))
-            },
-            }
-        }
-        http.Outcome.Reply(app_not_found())
+        app_handle_outcome(state, infos, meta, mut req)
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
@@ -998,41 +1018,108 @@ priv layer MiExchange(move state: AppState, move queue: std.sync.Shared<std.sync
     }
 }
 
+priv layer MiWorker(move state: AppState, move pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>>, move infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>>): http.WorkerHandler needs { WorkerHost, MetaDb } {
+    defer app_worker_close(move state, move pending, move infos)
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match app_pre_route(infos, meta, mut req) {
+            .Some(o) => return o,
+            .None => {},
+        }
+        app_handle_outcome(state, infos, meta, mut req)
+    }
+}
+
 pub fn serve_http(state: AppState, queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>>) -> u8 needs { std.sys.Host, std.tasks.Tasks, std.sys.Stdio } {
     let metrics_sh: std.sync.Shared<std.sync.Mutex<ServerState>> = state.state.share()
     let hub_queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>> = queue.share()
     let layer_queue: std.sync.Shared<std.sync.Mutex<Vec<WsStart>>> = queue.share()
+    let pending_sh: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>> = std.sync.Shared.new_mutex<Map<u64, WsPending>>(Map.new<u64, WsPending>())
+    let infos_sh: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>> = std.sync.Shared.new_mutex<Map<u64, ReqInfo>>(Map.new<u64, ReqInfo>())
+    let ex_pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>> = pending_sh.share()
+    let wk_pending: std.sync.Shared<std.sync.Mutex<Map<u64, WsPending>>> = pending_sh.share()
+    let ex_infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>> = infos_sh.share()
+    let wk_infos: std.sync.Shared<std.sync.Mutex<Map<u64, ReqInfo>>> = infos_sh.share()
     let layer_state: AppState = AppState {
         config: state.config.clone(),
         meta_path: state.meta_path.clone(),
         master_key: state.master_key,
         state: state.state.share(),
+        pools: state.pools.share(),
+    }
+    let worker_state: AppState = AppState {
+        config: state.config.clone(),
+        meta_path: state.meta_path.clone(),
+        master_key: state.master_key,
+        state: state.state.share(),
+        pools: state.pools.share(),
     }
     let cfg = state.config.clone()
-    let code: u8 = 0u8
+    let meta_path: str = state.meta_path.clone()
+    let code: u8 = 1u8
     scope {
         let hub: std.tasks.Task<(), std.tasks.NoError> = fork {
             let m3 = metrics_sh.share()
             let q3 = hub_queue.share()
             realtime_hub_loop(m3, q3)
         }
-        provide { std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
-            provide { MiExchange(move layer_state, move layer_queue) } {
-                let opts: http.ServeOptions = http.ServeOptions {
-                    addr: cfg.bind_addr,
-                    config: http.Config { max_body: cfg.max_body_bytes },
-                }
-                code = try {
-                    let _srv = http.serve_exchange(cfg.bind_port, opts)?
-                    0u8
-                } catch {
-                    _ => 1u8,
-                }
+        provide { MetaDb.Sqlite(meta_path) } {
+        provide { std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.PipeLane.None, MiWorker(move worker_state, move wk_pending, move wk_infos) } {
+            let avail: u64 = http.WorkerPool.max_workers()
+            let want: u64 = if avail > 8u64 { 8u64 } else { avail }
+            let wcfg: http.WorkerConfig = http.WorkerConfig {
+                offload: http.OffloadOptions { max_in_flight: 128u64, retry_after_secs: Option.None },
+                workers: want,
+                max_response_bytes: 67108864u64,
             }
+            let wpr: std.Result<http.WorkerPool, http.WorkerLimitExceeded> = try { .Ok(http.WorkerPool.new(wcfg)?) } catch { e => .Err(move e) }
+            match wpr {
+                .Ok(wpool) => {
+                    defer wpool.release()
+                    scope {
+                        let t_pool = fork { wpool.run() }
+                        provide { http.WorkerLane.FromPool(wpool) } {
+                            provide { MiExchange(move layer_state, move layer_queue, move ex_pending, move ex_infos) } {
+                                let opts: http.ServeOptions = http.ServeOptions {
+                                    addr: cfg.bind_addr,
+                                    config: http.Config { max_body: cfg.max_body_bytes },
+                                }
+                                code = try {
+                                    let _srv = http.serve_exchange(cfg.bind_port, opts)?
+                                    0u8
+                                } catch {
+                                    _ => 1u8,
+                                }
+                            }
+                        }
+                        wpool.close()
+                        std.tasks.Task.join_ok<()>(move t_pool)
+                    }
+                },
+                .Err(_) => {
+                    provide { http.WorkerLane.None } {
+                        provide { MiExchange(move layer_state, move layer_queue, move ex_pending, move ex_infos) } {
+                            let opts: http.ServeOptions = http.ServeOptions {
+                                addr: cfg.bind_addr,
+                                config: http.Config { max_body: cfg.max_body_bytes },
+                            }
+                            code = try {
+                                let _srv = http.serve_exchange(cfg.bind_port, opts)?
+                                0u8
+                            } catch {
+                                _ => 1u8,
+                            }
+                        }
+                    }
+                },
+            }
+        }
         }
         std.tasks.Task.cancel(move hub)
     }
     std.sync.Shared.release_mutex<ServerState>(move metrics_sh)
     std.sync.Shared.release_mutex<Vec<WsStart>>(move hub_queue)
+    std.sync.Shared.release_mutex<Map<u64, WsPending>>(move pending_sh)
+    std.sync.Shared.release_mutex<Map<u64, ReqInfo>>(move infos_sh)
     code
 }

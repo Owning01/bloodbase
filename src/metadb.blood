@@ -1,0 +1,356 @@
+namespace bloodbase
+
+/// Shareable long-lived SQLite metadata access provided once at the server root.
+/// The single connection is serialized through a capacity-1 channel, so concurrent
+/// worker requests never race on SQLite locks or reopen the database per operation.
+pub shareable service MetaDb {
+    fn query(s: str, params: [sql.Val]) -> sql.Rows fails { sql.Error }
+    fn exec(s: str, params: [sql.Val]) -> i64 fails { sql.Error }
+    fn exec_script(s: str) fails { sql.Error }
+}
+
+priv const META_POOL_TIMEOUT_NS: u64 = 5_000_000_000u64
+
+priv linear struct MetaConn {
+    priv db: bsqlite.Database,
+}
+
+priv fn meta_conn_close(move conn: MetaConn) needs { std.sys.Fs } {
+    let MetaConn { db } = move conn
+    bsqlite.Database.close(move db)
+}
+
+priv struct MetaPool {
+    priv ch: std.sync.Channel<MetaConn>,
+    priv path: str,
+}
+
+priv fn meta_chan_send(ch: std.sync.Channel<MetaConn>, move conn: MetaConn) needs { std.sys.Fs } {
+    match move std.sync.Channel.try_send<MetaConn>(ch, move conn) {
+        std.Result.Ok { .. } => (),
+        std.Result.Err { error } => match move error {
+            std.sync.SendError.Full { item } => meta_conn_close(move item),
+            std.sync.SendError.Closed { item } => meta_conn_close(move item),
+        },
+    }
+}
+
+priv fn meta_open_conn(path: str) -> MetaConn needs { std.sys.Fs } fails { sql.Error } {
+    let db = try {
+        bsqlite.Database.open_rw(path)?
+    } catch {
+        e => fail meta_map_bs_error(e),
+    }
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(5_000i64))
+    let _ = meta_stmt_query_rows(mut db, "PRAGMA journal_mode = WAL", [])?
+    try {
+        let _ = db.exec("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON")?
+    } catch {
+        e => fail meta_map_bs_error_for(db, e),
+    }
+    MetaConn { db: db }
+}
+
+priv fn meta_pool_open(path: str) -> MetaPool needs { std.sys.Fs } fails { sql.Error } {
+    let conn = meta_open_conn(path)?
+    let ch = std.sync.Channel.new<MetaConn>(1u64)
+    meta_chan_send(ch, move conn)
+    MetaPool { ch: ch, path: path.clone() }
+}
+
+priv fn meta_pool_close(move pool: MetaPool) needs { std.sys.Fs } {
+    let MetaPool { ch, path: _p } = move pool
+    let conns = std.sync.Channel.into_vec<MetaConn>(move ch)
+    for conn in move conns {
+        meta_conn_close(move conn)
+    }
+}
+
+priv fn meta_pool_acquire(pool: MetaPool) -> MetaConn fails { sql.Error } {
+    match move std.sync.Channel.recv_timeout<MetaConn>(pool.ch, META_POOL_TIMEOUT_NS) {
+        std.Result.Ok { value } => move value,
+        std.Result.Err { error } => match error {
+            std.sync.RecvTimeoutError.Timeout => fail sql.Error.Busy,
+            std.sync.RecvTimeoutError.Closed => fail sql.Error.Connection,
+        },
+    }
+}
+
+priv fn meta_pool_release(pool: MetaPool, move conn: MetaConn) needs { std.sys.Fs } {
+    if conn.db.is_poisoned() || conn.db.is_in_transaction() {
+        meta_conn_close(move conn)
+        let rep: std.Result<MetaConn, sql.Error> = try { .Ok(meta_open_conn(pool.path.clone())?) } catch { e => .Err(move e) }
+        match move rep {
+            .Ok(fresh) => meta_chan_send(pool.ch, move fresh),
+            .Err(_) => (),
+        }
+        return
+    }
+    meta_chan_send(pool.ch, move conn)
+}
+
+priv fn meta_query_on(mut conn: MetaConn, s: str, params: [sql.Val]) -> sql.Rows needs { std.sys.Fs } fails { sql.Error } {
+    let (rows, _) = meta_run_stmt(mut conn.db, s, params, MetaStmtMode.Rows)?
+    rows
+}
+
+priv fn meta_exec_on(mut conn: MetaConn, s: str, params: [sql.Val]) -> i64 needs { std.sys.Fs } fails { sql.Error } {
+    let (_, changes) = meta_run_stmt(mut conn.db, s, params, MetaStmtMode.Exec)?
+    changes
+}
+
+priv fn meta_script_on(mut conn: MetaConn, s: str) needs { std.sys.Fs } fails { sql.Error } {
+    meta_run_exec_script(mut conn.db, s)?
+}
+
+priv fn meta_pool_query(pool: MetaPool, s: str, params: [sql.Val]) -> sql.Rows needs { std.sys.Fs } fails { sql.Error } {
+    let conn = meta_pool_acquire(pool)?
+    let res: std.Result<sql.Rows, sql.Error> = try { .Ok(meta_query_on(mut conn, s, params)?) } catch { e => .Err(move e) }
+    meta_pool_release(pool, move conn)
+    res?
+}
+
+priv fn meta_pool_exec(pool: MetaPool, s: str, params: [sql.Val]) -> i64 needs { std.sys.Fs } fails { sql.Error } {
+    let conn = meta_pool_acquire(pool)?
+    let res: std.Result<i64, sql.Error> = try { .Ok(meta_exec_on(mut conn, s, params)?) } catch { e => .Err(move e) }
+    meta_pool_release(pool, move conn)
+    res?
+}
+
+priv fn meta_pool_script(pool: MetaPool, s: str) needs { std.sys.Fs } fails { sql.Error } {
+    let conn = meta_pool_acquire(pool)?
+    let res: std.Result<(), sql.Error> = try { .Ok(meta_script_on(mut conn, s)?) } catch { e => .Err(move e) }
+    meta_pool_release(pool, move conn)
+    res?
+}
+
+/// Binds [[MetaDb]] to one long-lived SQLite pool opened at the `provide` site.
+priv fn meta_pool_open_or_closed(path: str) -> MetaPool needs { std.sys.Fs } {
+    let r: std.Result<MetaPool, sql.Error> = try { .Ok(meta_pool_open(path)?) } catch { e => .Err(move e) }
+    match move r {
+        .Ok(p) => move p,
+        .Err(_) => {
+            let ch = std.sync.Channel.new<MetaConn>(1u64)
+            std.sync.Channel.close<MetaConn>(ch)
+            MetaPool { ch: ch, path: path.clone() }
+        },
+    }
+}
+
+pub layer MetaDb.Sqlite(path: str): MetaDb needs { std.sys.Fs } {
+    let pool: MetaPool = meta_pool_open_or_closed(path)
+    defer meta_pool_close(move pool)
+    fn query(s: str, params: [sql.Val]) -> sql.Rows fails { sql.Error } { meta_pool_query(pool, s, params)? }
+    fn exec(s: str, params: [sql.Val]) -> i64 fails { sql.Error } { meta_pool_exec(pool, s, params)? }
+    fn exec_script(s: str) fails { sql.Error } { meta_pool_script(pool, s)? }
+}
+
+// --- converted from pkg/sql/sqlite convert.blood (private helpers) ---
+
+priv const META_MAX_PARAMS: u64 = sql.Dialect.Sqlite.caps().max_bind_params
+
+/// Map a `bsqlite.Error` onto the uniform `sql.Error` taxonomy.
+priv fn meta_map_bs_error(e: bsqlite.Error) -> sql.Error {
+    match e {
+        .Io => .Connection,
+        .BrokenPipe => .Connection,
+        .Busy => .Busy,
+        .Constraint => .Constraint,
+        .Sql { at } => .Syntax { at },
+        .NotFound => .NotFound,
+        .Mismatch => .Decode,
+        .IntegerOverflow => .Decode,
+        .Transaction => .Transaction,
+        .Usage => .Usage,
+        .Unsupported => .Usage,
+        .Ambiguous => .Usage,
+        .Truncated => .Internal,
+        .Corrupt => .Internal,
+        .InvalidHeader => .Internal,
+        .ResourceLimit => .Internal,
+        .Full => .Internal,
+    }
+}
+
+/// Map a `bsqlite.ConstraintKind` subcode onto the uniform `sql.Error` taxonomy,
+/// matching `pkg/sql/pg` (`UniqueViolation`, `ForeignKeyViolation`, fallback `Constraint`).
+priv fn meta_map_constraint_kind(kind: Option<bsqlite.ConstraintKind>) -> sql.Error {
+    match kind {
+        .Some(.Unique) | .Some(.PrimaryKey) | .Some(.RowId) => .UniqueViolation,
+        .Some(.ForeignKey) => .ForeignKeyViolation,
+        _ => .Constraint,
+    }
+}
+
+/// Map a `bsqlite.Error` using `db.last_constraint_kind()` when `e` is `Error.Constraint`.
+/// Call immediately after the failing `bsqlite` call, before statement cleanup or rollback.
+priv fn meta_map_bs_error_for(db: bsqlite.Database, e: bsqlite.Error) -> sql.Error {
+    if e is .Constraint { meta_map_constraint_kind(db.last_constraint_kind()) } else { meta_map_bs_error(e) }
+}
+
+/// Convert an application-level `sql.Val` to a `bsqlite.OwnedVal` for binding.
+/// Rejects `sql.Val.Ext` with `sql.Error.Usage` until SQLite defines extension tags.
+priv fn meta_val_to_owned(v: sql.Val) -> bsqlite.OwnedVal fails { sql.Error } {
+    match v {
+        sql.Val.Null => bsqlite.OwnedVal.Null,
+        sql.Val.Bool(b) => bsqlite.OwnedVal.bool(b),
+        sql.Val.Int(i) => bsqlite.OwnedVal.Int(i),
+        sql.Val.Real(f) => bsqlite.OwnedVal.Real(f),
+        sql.Val.Text(s) => bsqlite.OwnedVal.text(s),
+        sql.Val.Bytes(b) => bsqlite.OwnedVal.blob(b.view_of()),
+        sql.Val.Ext { .. } => fail sql.Error.Usage,
+    }
+}
+
+/// Convert a borrowed `bsqlite.OwnedVal` into an owned `sql.Val`, validating UTF-8 on `Text`.
+priv fn meta_owned_to_val(v: bsqlite.OwnedVal) -> sql.Val fails { sql.Error } {
+    match v {
+        bsqlite.OwnedVal.Null => sql.Val.Null,
+        bsqlite.OwnedVal.Int(i) => sql.Val.Int(i),
+        bsqlite.OwnedVal.Real(f) => sql.Val.Real(f),
+        bsqlite.OwnedVal.Text(b) => {
+            let s = try {
+                std.bytes.to_str(b.view_of())?
+            } catch {
+                std.Malformed { .. } => fail sql.Error.Decode,
+            }
+            sql.Val.Text(move s)
+        }
+        bsqlite.OwnedVal.Blob(b) => sql.Val.Bytes(b.clone()),
+    }
+}
+
+priv fn meta_read_columns(st: bsqlite.Statement, ncols: u32) -> Vec<str> fails { sql.Error } {
+    let cols: Vec<str> = Vec.with_capacity(ncols.to_u64())
+    for c in 0u32..ncols {
+        let raw = try { st.column_name(c)? } catch { e => fail meta_map_bs_error(e) }
+        let name = try {
+            std.bytes.to_str(raw)?
+        } catch {
+            std.Malformed { .. } => fail sql.Error.Decode,
+        }
+        cols.push(move name)
+    }
+    cols
+}
+
+priv fn meta_read_record(st: bsqlite.Statement, ncols: u32) -> sql.Record fails { sql.Error } {
+    let vals: Vec<sql.Val> = Vec.with_capacity(ncols.to_u64())
+    for c in 0u32..ncols {
+        let cell = try { st.column(c)? } catch { e => fail meta_map_bs_error(e) }
+        let val = meta_owned_to_val(cell)?
+        vals.push(move val)
+    }
+    sql.Record { vals }
+}
+
+priv fn meta_trap_wrong_owner(wrong: bool) requires !wrong {}
+
+priv fn meta_consume_unreachable_stmt(move st: bsqlite.Statement) {
+    let _: () = loop (cur: bsqlite.Statement = move st) {
+        match move bsqlite.Statement.release_closed(move cur) {
+            .None => break,
+            .Some(still) => {
+                meta_trap_wrong_owner(true)
+                continue(move still)
+            }
+        }
+    }
+}
+
+priv fn meta_end_stmt(move end: bsqlite.StatementEnd) -> Option<bsqlite.Error> {
+    match move end {
+        .Closed => .None,
+        .Failed(e) => .Some(e),
+        .WrongOwner(still) => {
+            // Unreachable: `st` was prepared directly on `db`.
+            meta_consume_unreachable_stmt(move still)
+            .Some(bsqlite.Error.Usage)
+        }
+    }
+}
+
+@derive(Copy)
+priv enum MetaStmtMode { Rows, Exec }
+
+/// Bind `params` and drain `st` to `.Done`. Caller owns cancelling on error or resetting/finishing on ok.
+priv fn meta_exec_bound_stmt(
+    mut db: bsqlite.Database,
+    mut st: bsqlite.Statement,
+    params: [sql.Val],
+    mode: MetaStmtMode,
+) -> (sql.Rows, i64) needs { std.sys.Fs } fails { sql.Error } {
+    if params.len() != st.parameter_count().to_u64() { fail sql.Error.Usage }
+    for i in 0u64..params.len() {
+        let ov = meta_val_to_owned(params[i])?
+        try { st.bind((i + 1u64).to_u32(), ov)? } catch { e => fail meta_map_bs_error_for(db, e) }
+    }
+    let columns: Vec<str> = []
+    let items: Vec<sql.Record> = []
+    let described = false
+    let ncols = 0u32
+    while (try { st.step(mut db)? } catch { e => fail meta_map_bs_error_for(db, e) }) is .Row {
+        if mode is .Rows {
+            if !described {
+                ncols = st.column_count()
+                columns = meta_read_columns(st, ncols)?
+                described = true
+            }
+            items.push(meta_read_record(st, ncols)?)
+        }
+    }
+    let changes = match mode {
+        .Rows => {
+            if !described { columns = meta_read_columns(st, st.column_count())? }
+            0i64
+        }
+        .Exec => db.changes(),
+    }
+    (sql.Rows { columns, items }, changes)
+}
+
+/// Prepare, bind, and step a statement, canceling on failure and finishing on success.
+/// `Rows` returns populated `sql.Rows` and `0`; `Exec` discards rows and returns `db.changes()`.
+priv fn meta_run_stmt(mut db: bsqlite.Database, query: str, params: [sql.Val], mode: MetaStmtMode) -> (sql.Rows, i64) needs { std.sys.Fs } fails { sql.Error } {
+    if params.len() > META_MAX_PARAMS { fail sql.Error.Usage }
+    let st = try { db.prepare(query)? } catch { e => fail meta_map_bs_error_for(db, e) }
+    let ran: Result<(sql.Rows, i64), sql.Error> = try meta_exec_bound_stmt(mut db, mut st, params, mode)
+    match move ran {
+        .Err(e) => {
+            let _ = meta_end_stmt(bsqlite.Statement.cancel(move st, mut db))
+            fail e
+        }
+        .Ok(out) => {
+            if meta_end_stmt(bsqlite.Statement.finish(move st, mut db)) is .Some(fe) {
+                fail meta_map_bs_error_for(db, fe)
+            }
+            out
+        }
+    }
+}
+
+/// Prepare, bind, and step a single statement directly into `sql.Rows` without an intermediate
+/// `bsqlite.RowSet`. Column names are read after the first `.Row` (or after `.Done` when empty)
+/// so any schema-change rebind performed on the first step is reflected.
+/// On failure (such as a mid-drain UTF-8 `Decode` error on `RETURNING`), cancels the statement so
+/// any pending draining write boundary is rolled back instead of committed.
+priv fn meta_stmt_query_rows(mut db: bsqlite.Database, query: str, params: [sql.Val]) -> sql.Rows needs { std.sys.Fs } fails { sql.Error } {
+    let (rows, _) = meta_run_stmt(mut db, query, params, .Rows)?
+    rows
+}
+
+/// Prepare, bind, and drain a single statement, returning `Database.changes()`.
+priv fn meta_stmt_exec(mut db: bsqlite.Database, query: str, params: [sql.Val]) -> i64 needs { std.sys.Fs } fails { sql.Error } {
+    let (_, changes) = meta_run_stmt(mut db, query, params, .Exec)?
+    changes
+}
+
+priv fn meta_run_exec_script(mut db: bsqlite.Database, script: str) needs { std.sys.Fs } fails { sql.Error } {
+    try {
+        let _ = db.exec(script)?
+    } catch {
+        e => fail meta_map_bs_error_for(db, e),
+    }
+}
+

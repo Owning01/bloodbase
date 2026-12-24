@@ -123,7 +123,7 @@ fn rt_valid_header_value(s: str) -> bool {
 
 /// Validates the websocket upgrade request, runs auth, and returns the 101 head plus pending
 /// realtime connection metadata for on_upgrade.
-pub fn rt_ws_handler(state: AppState, proj: ProjectCtx, req: http.Request) -> (http.ResponseHead, WsPending) needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn rt_ws_handler(state: AppState, proj: ProjectCtx, req: http.Request) -> (http.ResponseHead, WsPending) needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     if !proj.settings.realtime_enabled {
         fail AppError.Forbidden { msg: "realtime is disabled for this project" }
     }

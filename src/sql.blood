@@ -10,7 +10,7 @@ fn trim_sql_text(sql_text: str) -> str {
     t
 }
 
-pub fn execute_sql(proj: ProjectCtx, sql_text: str, read_only: bool) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn execute_sql(proj: ProjectCtx, sql_text: str, read_only: bool) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let trimmed: str = trim_sql_text(sql_text)
     if trimmed.is_empty() {
         fail AppError.BadRequest { msg: "sql is empty" }

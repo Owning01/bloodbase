@@ -226,7 +226,7 @@ struct BktDbRow {
     created_at: str,
 }
 
-fn require_reader(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+fn require_reader(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let has_user: bool = match ctx.user_id {
         .Some(_) => true,
@@ -238,7 +238,7 @@ fn require_reader(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthC
     ctx
 }
 
-pub fn h_create_bucket(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_create_bucket(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let _ = require_service(state, proj, req)?
     let body: std.json.Value = json_body_value(req)?
     let name: str = match jget_str(body, "name") {
@@ -266,14 +266,14 @@ pub fn h_create_bucket(state: AppState, proj: ProjectCtx, req: http.Request) -> 
     http.Response.json(201u16, jobj(move pairs))
 }
 
-pub fn h_list_buckets(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_list_buckets(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let _ = require_reader(state, proj, req)?
     let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.name), '[]'::jsonb) FROM (SELECT id, name, public, created_at FROM storage.buckets) _rb", [])?
     let rows: std.json.Value = parse_json_str(txt)?
     http.Response.json(200u16, rows)
 }
 
-pub fn h_get_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_get_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let _ = require_reader(state, proj, req)?
     validate_bucket(bucket)?
     let txt_opt: Option<str> = db_scalar_opt<str>("SELECT to_jsonb(_rb)::text FROM (SELECT id, name, public, created_at FROM storage.buckets WHERE id = $1) _rb", [sql.text(bucket)])?
@@ -285,7 +285,7 @@ pub fn h_get_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket
     http.Response.json(200u16, row)
 }
 
-pub fn h_delete_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_delete_bucket(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let _ = require_service(state, proj, req)?
     validate_bucket(bucket)?
     let count: i64 = db_scalar<i64>("SELECT count(*) FROM storage.objects WHERE bucket_id = $1", [sql.text(bucket)])?
@@ -310,7 +310,7 @@ fn bytes_to_vec(raw: [u8]) -> Vec<u8> {
     v
 }
 
-pub fn h_upload(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_upload(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let has_user: bool = match ctx.user_id {
         .Some(_) => true,
@@ -419,7 +419,7 @@ pub fn h_upload(state: AppState, proj: ProjectCtx, req: http.Request, bucket: st
     http.Response.json(201u16, jobj(move pairs))
 }
 
-fn read_object_checked(state: AppState, proj: ProjectCtx, bucket: str, path: str, file_path: str) -> Vec<u8> needs { std.sys.Host } fails { AppError } {
+fn read_object_checked(state: AppState, proj: ProjectCtx, bucket: str, path: str, file_path: str) -> Vec<u8> needs { WorkerHost, MetaDb } fails { AppError } {
     let root: str = storage_root(state, proj, bucket)
     let canon_root: str = match try { std.sys.Fs.resolve(root)? } {
         .Ok(v) => v,
@@ -452,7 +452,7 @@ fn basename(path: str) -> str {
     }
 }
 
-pub fn h_download(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_download(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     validate_bucket(bucket)?
     validate_object_path(path)?
     let bucket_row: BucketRow = ensure_bucket(proj, bucket)?
@@ -512,7 +512,7 @@ pub fn h_download(state: AppState, proj: ProjectCtx, req: http.Request, bucket: 
     resp4.with_header("cross-origin-resource-policy", "cross-origin")
 }
 
-pub fn h_delete_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_delete_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = require_reader(state, proj, req)?
     validate_bucket(bucket)?
     validate_object_path(path)?
@@ -551,7 +551,7 @@ fn strip_trailing_slashes(s: str) -> str {
     out
 }
 
-pub fn h_list_objects(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_list_objects(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = require_reader(state, proj, req)?
     validate_bucket(bucket)?
     let _ = ensure_bucket(proj, bucket)?
@@ -582,7 +582,7 @@ pub fn h_list_objects(state: AppState, proj: ProjectCtx, req: http.Request, buck
     http.Response.json(200u16, rows)
 }
 
-pub fn h_sign_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_sign_object(state: AppState, proj: ProjectCtx, req: http.Request, bucket: str, path: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = require_reader(state, proj, req)?
     validate_bucket(bucket)?
     validate_object_path(path)?
@@ -627,7 +627,7 @@ pub fn list_buckets_direct(proj: ProjectCtx) -> std.json.Value needs { sql.Db, s
     parse_json_str(txt)?
 }
 
-pub fn remove_project_storage(state: AppState, project_id: str) needs { std.sys.Host } {
+pub fn remove_project_storage(state: AppState, project_id: str) needs { WorkerHost, MetaDb } {
     let root: str = "${state.config.data_dir}/storage/${project_id}"
     let ex: bool = try { std.sys.Fs.exists(root)? } catch { _ => false }
     if ex {

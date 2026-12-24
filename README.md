@@ -106,8 +106,11 @@ cuestionables:
 
 ## Diferencias conocidas (runtime Blood, contrato idéntico)
 
-- **Single-thread**: el servidor atiende una petición HTTP a la vez; un upload grande
-  bloquea las demás conexiones (el límite de concurrencia de storage efectivo es 1).
+- **Offload acotado**: las rutas con I/O o base de datos corren en un pool de hasta 8
+  workers HTTP (\`BodyPlan.Worker\`); \`/healthz\`, \`/readyz\`, \`/metrics\`, la UI y el
+  listado de proyectos se atienden inline en el reactor. Un upload grande ya no bloquea
+  las demás conexiones; la concurrencia efectiva la fija el pool de workers (~35 MB RSS
+  tras carga, ~12,5 MB en reposo).
 - **Sin peer IP real**: el runtime no expone la IP del cliente al handler; la auditoría cae
   a `"unknown"`/`null`.
 - **Sin timeout de petición real**: `RUSTBASE_REQUEST_TIMEOUT_SECS` se valida pero no hay
@@ -123,18 +126,25 @@ Medido en la misma máquina; Rust release con LTO, Blood 0.0.19. Detalle en
 
 | Métrica | Rust | Blood | Mejor |
 | --- | ---: | ---: | --- |
-| Líneas de código | 8.742 | 11.435 | Rust (−31 % líneas) |
+| Líneas de código | 8.742 (20 archivos) | 11.922 (23 archivos) | Rust (−26,7 % líneas) |
 | Dependencias | 323 crates | 10 paquetes | Blood (32× menos) |
 | Build limpio | 101 s debug / 646 s release | 28 s | Blood (3,6× / 23×) |
 | Rebuild incremental | 2,5–6,5 s debug / 73–216 s release | 0,25 s | Blood (~10× / ~300–880×) |
-| Binario | 13,2 MB release | 9,5 MB | Blood (28 % menos) |
-| Arranque (frío / caliente) | 217 ms / 217 ms | 28 ms / 9 ms | Blood (7,8× / 23,6×) |
-| Memoria en reposo | 12,5 MB | 11,4 MB | Blood (9 % menos) |
-| REST SELECT 200 filas | 2,4 ms | 13,5 ms | Rust (5,7×) |
-| REST INSERT | 2,7 ms | 13,4 ms | Rust (5,0×) |
-| MCP run_sql | 1,0 ms | 8,2 ms | Rust (8,1×) |
-| REST paralelo (8 hilos) | 1.397 req/s | 71 req/s | Rust (19,6×) |
-| 8 consultas lentas en paralelo | 0,38 s | 2,48 s | Rust (6,5×) |
-| Storage upload / download 1 MB | 23,9 / 16,6 ms | 29,4 / 14,2 ms | ≈ empate (1,2× cada uno) |
+| Binario | 13,2 MB release | 9,7 MB | Blood (27 % menos) |
+| Arranque (frío / caliente) | 217 ms / 217 ms | 19,8 ms / 6,1 ms | Blood (11× / 36×) |
+| Memoria en reposo | 12,5 MB | 12,5 MB | ≈ empate |
+| Memoria tras benchmark | 17,6 MB (pico 20,7) | 35,0 MB | Rust (2× menos) |
+| REST SELECT 200 filas | 2,4 ms | 2,5 ms | ≈ empate (1,04×) |
+| REST INSERT | 2,7 ms | 3,3 ms | Rust (1,24×) |
+| REST SELECT con filtro | 2,3 ms | 2,8 ms | Rust (1,26×) |
+| MCP run_sql | 1,0 ms | 1,6 ms | Rust (1,62×) |
+| REST paralelo (8 hilos) | 1.397 req/s | 2.487 req/s | Blood (1,78×) |
+| 8 consultas lentas en paralelo | 0,38 s | 0,31 s | Blood (1,23×) |
+| Storage upload / download 1 MB | 23,9 / 16,6 ms | 24,2 / 4,6 ms | upload ≈ empate; download Blood (3,6×) |
 
-Ver [`compare/README.md`](compare/README.md) para la metodología completa.
+Optimizaciones aplicadas en Blood: pool de PostgreSQL persistente por proyecto, pool de
+workers HTTP con rutas livianas inline, SQLite de metadatos abierto una sola vez (\`MetaDb\`),
+contexto de transacción en un único pipeline (\`run_batch\`) y salto de la consulta a
+\`pg_catalog\` en REST SELECT sin filtros.
+
+Ver [\`compare/README.md\`](compare/README.md) para la metodología completa.

@@ -161,7 +161,7 @@ fn ensure_scoped_project(state: AppState, access: McpAccess, project: Project) -
     fail AppError.NotFound { msg: "project not found" }
 }
 
-fn resolve_project(state: AppState, args: std.json.Value, access: McpAccess) -> Project needs { std.sys.Host } fails { AppError } {
+fn resolve_project(state: AppState, args: std.json.Value, access: McpAccess) -> Project needs { WorkerHost, MetaDb } fails { AppError } {
     let pid: Option<str> = jget_str(args, "project_id")
     let pslug: Option<str> = jget_str(args, "project")
     let found: Option<Project> = match pid {
@@ -179,7 +179,7 @@ fn resolve_project(state: AppState, args: std.json.Value, access: McpAccess) -> 
     project
 }
 
-fn resolve_runtime_ctx(state: AppState, args: std.json.Value, access: McpAccess) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+fn resolve_runtime_ctx(state: AppState, args: std.json.Value, access: McpAccess) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
     let pid: Option<str> = jget_str(args, "project_id")
     let pslug: Option<str> = jget_str(args, "project")
     let proj: ProjectCtx = match pid {
@@ -213,7 +213,7 @@ pub fn connection_info(proj: ProjectCtx, public_url: str) -> std.json.Value {
     jobj(move pairs)
 }
 
-fn runtime_tool_inner(state: AppState, proj: ProjectCtx, args: std.json.Value, name: str) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+fn runtime_tool_inner(state: AppState, proj: ProjectCtx, args: std.json.Value, name: str) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     if name == "list_tables" {
         return introspect_tables()?
     }
@@ -266,9 +266,11 @@ fn runtime_tool_inner(state: AppState, proj: ProjectCtx, args: std.json.Value, n
     fail AppError.BadRequest { msg: "unknown tool: ${name}" }
 }
 
-fn call_runtime_tool(state: AppState, args: std.json.Value, access: McpAccess, name: str) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+fn call_runtime_tool(state: AppState, args: std.json.Value, access: McpAccess, name: str) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
     let proj: ProjectCtx = resolve_runtime_ctx(state, args, access)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             runtime_tool_inner(state, proj, args, name)?
@@ -276,18 +278,18 @@ fn call_runtime_tool(state: AppState, args: std.json.Value, access: McpAccess, n
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             v
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-fn list_project_migrations_json(proj: ProjectCtx) -> std.json.Value needs { std.sys.Host } fails { AppError } {
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+fn list_project_migrations_json(state: AppState, proj: ProjectCtx) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'checksum', checksum, 'applied_at', applied_at) ORDER BY applied_at), '[]'::jsonb)::text FROM rustbase.migrations", [])?
@@ -296,17 +298,15 @@ fn list_project_migrations_json(proj: ProjectCtx) -> std.json.Value needs { std.
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             v
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
     if access is McpAccess.Scoped {
         if name == "delete_project" {
             fail AppError.Forbidden { msg: "delete_project requires the admin token" }
@@ -366,7 +366,7 @@ fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess
         let project: Project = resolve_project(state, args, access)?
         let rt_res: std.Result<std.json.Value, AppError> = try {
             let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, project.id)?
-            list_project_migrations_json(proj)?
+            list_project_migrations_json(state, proj)?
         }
         match rt_res {
             .Ok(v) => return v,
@@ -443,7 +443,7 @@ fn call_tool(state: AppState, name: str, args: std.json.Value, access: McpAccess
     return call_runtime_tool(state, args, access, name)?
 }
 
-fn handle_one(state: AppState, request: std.json.Value, access: McpAccess) -> Option<std.json.Value> needs { std.sys.Host } {
+fn handle_one(state: AppState, request: std.json.Value, access: McpAccess) -> Option<std.json.Value> needs { WorkerHost, MetaDb } {
     let id: std.json.Value = match jget_opt(request, "id") {
         .Some(v) => v,
         .None => return .None,
@@ -503,7 +503,7 @@ fn handle_one(state: AppState, request: std.json.Value, access: McpAccess) -> Op
     .Some(jobj(move out_pairs))
 }
 
-pub fn h_mcp_endpoint(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } {
+pub fn h_mcp_endpoint(state: AppState, req: http.Request) -> http.Response needs { WorkerHost, MetaDb } {
     let access: McpAccess = match require_mcp(state, req) {
         .Ok(a) => a,
         .Err(err) => {

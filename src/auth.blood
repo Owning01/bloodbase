@@ -50,7 +50,7 @@ pub fn auth_apikey_header(req: http.Request) -> Option<str> {
     req.header("apikey")
 }
 
-fn authenticate_with(state: AppState, proj: ProjectCtx, bearer: Option<str>, apikey_token: Option<str>) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+fn authenticate_with(state: AppState, proj: ProjectCtx, bearer: Option<str>, apikey_token: Option<str>) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     match bearer {
         .Some(token) => {
             if token.starts_with("rb_") {
@@ -105,11 +105,11 @@ fn authenticate_with(state: AppState, proj: ProjectCtx, bearer: Option<str>, api
     }
 }
 
-pub fn authenticate(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn authenticate(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     authenticate_with(state, proj, auth_bearer(req), auth_apikey_header(req))?
 }
 
-pub fn authenticate_ws(state: AppState, proj: ProjectCtx, req: http.Request, token_override: Option<str>, apikey_override: Option<str>) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn authenticate_ws(state: AppState, proj: ProjectCtx, req: http.Request, token_override: Option<str>, apikey_override: Option<str>) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let bearer: Option<str> = match token_override {
         .Some(t) => .Some(t.clone()),
         .None => auth_bearer(req),
@@ -121,7 +121,7 @@ pub fn authenticate_ws(state: AppState, proj: ProjectCtx, req: http.Request, tok
     authenticate_with(state, proj, bearer, key)?
 }
 
-pub fn authenticate_api_key(state: AppState, proj: ProjectCtx, token: str) -> AuthContext needs { std.sys.Host } fails { AppError } {
+pub fn authenticate_api_key(state: AppState, proj: ProjectCtx, token: str) -> AuthContext needs { WorkerHost, MetaDb } fails { AppError } {
     let (key_id, secret) = parse_api_key(token) ?? {
         fail AppError.Unauthorized { msg: "invalid api key format" }
     }
@@ -146,7 +146,7 @@ pub fn authenticate_api_key(state: AppState, proj: ProjectCtx, token: str) -> Au
     AuthContext { role: role, user_id: .None, email: .None, claims: .None }
 }
 
-pub fn require_user(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn require_user(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     match ctx.user_id {
         .Some(_) => {},
@@ -155,7 +155,7 @@ pub fn require_user(state: AppState, proj: ProjectCtx, req: http.Request) -> Aut
     ctx
 }
 
-pub fn require_service(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn require_service(state: AppState, proj: ProjectCtx, req: http.Request) -> AuthContext needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     if !(ctx.role is DbRole.Service) {
         fail AppError.Forbidden { msg: "this endpoint requires a service api key" }
@@ -182,7 +182,7 @@ pub fn user_json(user: UserRow) -> std.json.Value {
     jobj(move pairs)
 }
 
-pub fn issue_tokens(state: AppState, proj: ProjectCtx, user: UserRow) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn issue_tokens(state: AppState, proj: ProjectCtx, user: UserRow) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let now_ns: i64 = std.sys.Clock.wall().ns
     let now_secs: i64 = now_ns / 1000000000i64
     let expires_in: i64 = if proj.settings.jwt_expiry_secs < 60i64 { 60i64 } else { proj.settings.jwt_expiry_secs }
@@ -217,7 +217,7 @@ pub fn issue_tokens(state: AppState, proj: ProjectCtx, user: UserRow) -> std.jso
     jobj(move pairs)
 }
 
-pub fn h_signup(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_signup(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     if !proj.settings.signup_enabled {
         fail AppError.Forbidden { msg: "signup is disabled for this project" }
     }
@@ -253,7 +253,7 @@ pub fn h_signup(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Re
     http.Response.json(201u16, tokens)
 }
 
-pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let body: std.json.Value = json_body_value(req)?
     let email: str = match jget_str(body, "email") {
         .Some(v) => to_ascii_lower(v.trim()),
@@ -321,7 +321,7 @@ pub fn h_signin(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Re
     http.Response.json(200u16, tokens)
 }
 
-pub fn h_refresh(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_refresh(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let body: std.json.Value = json_body_value(req)?
     let token: str = jget_str(body, "refresh_token") ?? {
         fail AppError.BadRequest { msg: "refresh_token is required" }
@@ -375,7 +375,7 @@ pub fn h_refresh(state: AppState, proj: ProjectCtx, req: http.Request) -> http.R
     http.Response.json(200u16, tokens)
 }
 
-pub fn h_signout(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_signout(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let body: std.json.Value = json_body_value(req)?
     let all_sessions: bool = jget_bool(body, "all_sessions") ?? false
     if all_sessions {
@@ -399,7 +399,7 @@ pub fn h_signout(state: AppState, proj: ProjectCtx, req: http.Request) -> http.R
     http.Response.empty(204u16)
 }
 
-pub fn h_get_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_get_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = require_user(state, proj, req)?
     let user_id: str = match ctx.user_id {
         .Some(v) => v,
@@ -413,7 +413,7 @@ pub fn h_get_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.
     http.Response.json(200u16, user_json(user))
 }
 
-pub fn h_patch_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_patch_user(state: AppState, proj: ProjectCtx, req: http.Request) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = require_user(state, proj, req)?
     let user_id: str = match ctx.user_id {
         .Some(v) => v,

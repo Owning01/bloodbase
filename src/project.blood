@@ -41,7 +41,7 @@ pub fn project_pg_admin_url(master_key: [u8; 32], project: Project) -> Option<st
     }
 }
 
-pub fn load_project_by_id(meta_path: str, master_key: [u8; 32], id: str) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+pub fn load_project_by_id(meta_path: str, master_key: [u8; 32], id: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
     let project: Project = match meta_get_project(meta_path, id)? {
         .Some(p) => p,
         .None => fail AppError.NotFound { msg: "project ${id} not found" },
@@ -55,7 +55,7 @@ pub fn load_project_by_id(meta_path: str, master_key: [u8; 32], id: str) -> Proj
     ProjectCtx { project, jwt_secret, settings, dsn }
 }
 
-pub fn load_project_by_slug(meta_path: str, master_key: [u8; 32], slug: str) -> ProjectCtx needs { std.sys.Host } fails { AppError } {
+pub fn load_project_by_slug(meta_path: str, master_key: [u8; 32], slug: str) -> ProjectCtx needs { WorkerHost, MetaDb } fails { AppError } {
     let project: Project = match meta_get_project_by_slug(meta_path, slug)? {
         .Some(p) => p,
         .None => fail AppError.NotFound { msg: "project ${slug} not found" },
@@ -77,8 +77,104 @@ pub fn project_open_pool(dsn: str) -> sql.pg.Pool fails { AppError } {
     }
 }
 
-pub fn project_close_pool(move pool: sql.pg.Pool) needs { std.sys.Host } {
+pub fn project_close_pool(move pool: sql.pg.Pool) needs { WorkerHost, MetaDb } {
     sql.pg.Pool.close(move pool)
+}
+
+/// Closes a pool for good.
+pub fn project_pool_dispose(move pool: sql.pg.Pool) needs { std.sys.Net, std.sys.Poll } {
+    sql.pg.Pool.close(move pool)
+}
+
+/// Takes an available cached pool for `pid`, opening a fresh one on a miss.
+pub fn project_pool_acquire(state: AppState, pid: str, dsn: str) -> sql.pg.Pool fails { AppError } {
+    let hit: Option<sql.pg.Pool> = std.sync.Shared.with_mutex<Vec<PoolEntry>, Option<sql.pg.Pool>>(state.pools, |mut entries: Vec<PoolEntry>| -> Option<sql.pg.Pool> {
+        let n: u64 = Vec.len_linear(entries)
+        let idx: Option<u64> = Option.None
+        {
+            let slice: [PoolEntry] = Vec.view_linear(entries)
+            let i: u64 = 0u64
+            while i < n {
+                if slice[i].pid == pid {
+                    idx = .Some(i)
+                    break
+                }
+                i = i + 1u64
+            }
+        }
+        match idx {
+            .Some(k) => {
+                match Vec.try_remove<PoolEntry>(mut entries, k) {
+                    .Some(e) => {
+                        let PoolEntry { pid: _p, pool } = move e
+                        Option.Some(pool)
+                    },
+                    .None => Option.None,
+                }
+            },
+            .None => Option.None,
+        }
+    })
+    match hit {
+        .Some(p) => return p,
+        .None => {},
+    }
+    project_open_pool(dsn)?
+}
+
+/// Returns a pool to the cache after a request is done with it. A pool that still has a
+/// checked-out lease (an unrolled-back transaction on an error path) is closed instead of
+/// cached, rolling back that transaction.
+pub fn project_pool_return(state: AppState, pid: str, move pool: sql.pg.Pool) needs { std.sys.Net, std.sys.Poll } {
+    let st = sql.pg.Pool.stats(pool)
+    if st.in_use > 0u64 {
+        project_pool_dispose(move pool)
+        return
+    }
+    std.sync.Shared.with_mutex<Vec<PoolEntry>, ()>(state.pools, |mut entries: Vec<PoolEntry>| {
+        entries.push_linear(PoolEntry { pid: pid.clone(), pool: move pool })
+    })
+}
+
+/// Closes and removes every cached pool of a project (used before dropping its database).
+pub fn project_pool_evict(state: AppState, pid: str) needs { std.sys.Net, std.sys.Poll } {
+    let removed: Vec<PoolEntry> = std.sync.Shared.with_mutex<Vec<PoolEntry>, Vec<PoolEntry>>(state.pools, |mut entries: Vec<PoolEntry>| -> Vec<PoolEntry> {
+        let gone: Vec<PoolEntry> = Vec.new_linear<PoolEntry>()
+        let running: bool = true
+        while running {
+            let n: u64 = Vec.len_linear(entries)
+            let idx: Option<u64> = Option.None
+            {
+                let slice: [PoolEntry] = Vec.view_linear(entries)
+                let i: u64 = 0u64
+                while i < n {
+                    if slice[i].pid == pid {
+                        idx = .Some(i)
+                        break
+                    }
+                    i = i + 1u64
+                }
+            }
+            match idx {
+                .Some(k) => {
+                    match Vec.try_remove<PoolEntry>(mut entries, k) {
+                        .Some(e) => gone.push_linear(move e),
+                        .None => {
+                            running = false
+                        },
+                    }
+                },
+                .None => {
+                    running = false
+                },
+            }
+        }
+        gone
+    })
+    Vec.drain_with<PoolEntry>(move removed, |move e: PoolEntry| {
+        let PoolEntry { pid: _p, pool } = move e
+        project_pool_dispose(move pool)
+    })
 }
 
 pub fn claims_json_opt(c: Option<Claims>) -> str {
@@ -106,23 +202,25 @@ pub fn claims_json_opt(c: Option<Claims>) -> str {
 pub fn tx_set_context(tx_id: u64, slug: str, ctx: AuthContext) -> () needs { sql.Db, sql.pg.Pg } fails { AppError } {
     let role: str = DbRole.db_role(ctx.role, slug)
     let role_i: str = quote_ident(role)
-    let _ = db_tx_exec(tx_id, "SET LOCAL ROLE ${role_i}", [])?
-    let _ = db_tx_exec(tx_id, "SET LOCAL search_path = public, auth, storage", [])?
-    let _ = db_tx_exec(tx_id, "SET LOCAL statement_timeout = '15s'", [])?
     let claims_json: str = claims_json_opt(ctx.claims)
-    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claims', $1, true)", [sql.text(claims_json)])?
     let sub: str = match ctx.user_id {
         .Some(v) => v.clone(),
         .None => "",
     }
-    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.sub', $1, true)", [sql.text(sub)])?
     let rstr: str = ctx.role.as_str()
-    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.role', $1, true)", [sql.text(rstr)])?
     let email: str = match ctx.email {
         .Some(v) => v.clone(),
         .None => "",
     }
-    let _ = db_tx_scalar<str>(tx_id, "SELECT set_config('request.jwt.claim.email', $1, true)", [sql.text(email)])?
+    let ops: Vec<sql.BatchOp> = Vec.with_capacity<sql.BatchOp>(7u64)
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL ROLE ${role_i}", params: [], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL search_path = public, auth, storage", params: [], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Exec, sql: "SET LOCAL statement_timeout = '15s'", params: [], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claims', $1, true)", params: [sql.text(claims_json)], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.sub', $1, true)", params: [sql.text(sub)], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.role', $1, true)", params: [sql.text(rstr)], stmt_id: 0u64 })
+    ops.push(sql.BatchOp { kind: sql.BatchKind.Query, sql: "SELECT set_config('request.jwt.claim.email', $1, true)", params: [sql.text(email)], stmt_id: 0u64 })
+    db_tx_run_batch(tx_id, ops.view_of())?
 }
 
 pub fn tx_begin_service() -> u64 needs { sql.Db, sql.pg.Pg } fails { AppError } {

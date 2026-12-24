@@ -16,6 +16,15 @@ fn is_reserved_param(key: str) -> bool {
     key == "select" || key == "order" || key == "limit" || key == "offset" || key == "count"
 }
 
+fn has_filter_params(params: Vec<(str, str)>) -> bool {
+    for i in 0u64..params.len() {
+        if !is_reserved_param(params[i].0) {
+            return true
+        }
+    }
+    false
+}
+
 fn prefer_minimal(req: http.Request) -> bool {
     match req.header("prefer") {
         .Some(v) => to_ascii_lower(v).contains("return=minimal"),
@@ -221,11 +230,12 @@ fn parse_i64_clamped(raw: Option<str>, max: i64, min: i64) -> i64 fails { AppErr
     }
 }
 
-pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
-    let types: Vec<(str, str)> = rest_load_column_types(schema, table)?
+    let has_filters: bool = has_filter_params(params)
+    let types: Vec<(str, str)> = if has_filters { rest_load_column_types(schema.clone(), table.clone())? } else { Vec.new<(str, str)>() }
     let select: str = qget(params, "select") ?? "*"
     let select_list: str = build_select_list(select)?
     let binds: Vec<Option<str>> = Vec.new()
@@ -244,7 +254,22 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
     let pv: Vec<sql.Val> = binds_to_vals(binds)
     let tx: u64 = db_begin()?
     tx_set_context(tx, proj.project.slug, ctx)?
-    let rows_txt: str = db_tx_scalar<str>(tx, sql_text, pv.view_of())?
+    let rows_res: std.Result<str, AppError> = try { .Ok(db_tx_scalar<str>(tx, sql_text, pv.view_of())?) } catch { e => .Err(move e) }
+    let rows_txt: str = match move rows_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            tx_finish_err(tx)
+            if !has_filters {
+                match e {
+                    AppError.NotFound { msg } => if msg == "table not found" { fail AppError.NotFound { msg: "table ${schema}.${table} not found" } } else { fail AppError.NotFound { msg: msg } },
+                    AppError.BadRequest { msg } => if msg == "schema not found" { fail AppError.NotFound { msg: "table ${schema}.${table} not found" } } else { fail AppError.BadRequest { msg: msg } },
+                    other => fail other,
+                }
+            } else {
+                fail e
+            }
+        },
+    }
     let rows: std.json.Value = parse_json_str(rows_txt)?
     let total_opt: Option<i64> = .None
     if want_count {
@@ -290,7 +315,7 @@ pub fn h_rest_list(state: AppState, proj: ProjectCtx, req: http.Request, table_r
     resp.with_header("content-range", content_range)
 }
 
-pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     if qhas(params, "on_conflict") || prefer_merge_duplicates(req) {
         fail AppError.BadRequest { msg: "upsert is not supported in Phase 1; use POST to create and PATCH to update" }
@@ -359,7 +384,7 @@ pub fn h_rest_insert(state: AppState, proj: ProjectCtx, req: http.Request, table
     http.Response.json(201u16, jarr(move inserted))
 }
 
-pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
@@ -403,7 +428,7 @@ pub fn h_rest_update(state: AppState, proj: ProjectCtx, req: http.Request, table
     http.Response.json(200u16, rows)
 }
 
-pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table_ref: str, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     let (schema, table) = parse_table_ref(table_ref)?
     let table_sql: str = table_ref_sql(schema, table)?
@@ -426,7 +451,7 @@ pub fn h_rest_delete(state: AppState, proj: ProjectCtx, req: http.Request, table
     http.Response.json(200u16, rows)
 }
 
-pub fn h_rest_rpc(state: AppState, proj: ProjectCtx, req: http.Request, function: str) -> http.Response needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn h_rest_rpc(state: AppState, proj: ProjectCtx, req: http.Request, function: str) -> http.Response needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let ctx: AuthContext = authenticate(state, proj, req)?
     validate_ident(function)?
     let body: std.json.Value = json_body_value(req)?

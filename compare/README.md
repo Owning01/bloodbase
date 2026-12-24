@@ -68,6 +68,6 @@ En `cmp_core.py`:
   calibrada para no agotarlo; si se repite una fase sin reiniciar el servidor puede dar 429.
 - No se comparan cuerpos de respuestas binarias de storage más allá de hash/longitud
   cuando aplica, ni headers volátiles (`date`, `x-request-id`).
-- El servidor Blood es single-thread; pruebas de concurrencia real no son comparables.
+- El servidor Blood atiende las rutas con I/O en un pool de workers (hasta 8); las pruebas de concurrencia ya son comparables (ver `bench/BENCHMARK.md`).
 - La emulación de errores `serde_json` cubre sintaxis; diferencias de validación UTF-8
   exótica pueden aparecer en entradas malformadas raras.

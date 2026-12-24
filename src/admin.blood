@@ -28,7 +28,7 @@ pub fn jopt_str(v: Option<str>) -> std.json.Value {
     }
 }
 
-pub fn h_admin_health(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_health(state: AppState, req: http.Request) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     meta_health(state.meta_path)?
     let total: i64 = meta_count_projects(state.meta_path)?
@@ -76,14 +76,14 @@ pub fn project_json(p: Project, public_url: str) -> std.json.Value {
     jobj(move pairs)
 }
 
-pub fn admin_load_project(state: AppState, id: str) -> Project needs { std.sys.Host } fails { AppError } {
+pub fn admin_load_project(state: AppState, id: str) -> Project needs { WorkerHost, MetaDb } fails { AppError } {
     match meta_get_project(state.meta_path, id)? {
         .Some(p) => p,
         .None => fail AppError.NotFound { msg: "project ${id} not found" },
     }
 }
 
-pub fn h_admin_list_projects(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_projects(state: AppState, req: http.Request) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let projects: Vec<Project> = meta_list_projects(state.meta_path)?
     let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(projects.len())
@@ -93,7 +93,7 @@ pub fn h_admin_list_projects(state: AppState, req: http.Request) -> http.Respons
     http.Response.json(200u16, jarr(move items))
 }
 
-pub fn h_admin_get_project(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_get_project(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let project: Project = admin_load_project(state, id)?
     http.Response.json(200u16, project_json(project, state.config.public_url))
@@ -135,7 +135,7 @@ pub fn take_chars(s: str, max_chars: u64) -> str {
     s.clone()
 }
 
-pub fn unique_slug(state: AppState, name: str) -> str needs { std.sys.Host } fails { AppError } {
+pub fn unique_slug(state: AppState, name: str) -> str needs { WorkerHost, MetaDb } fails { AppError } {
     let base: str = slugify(name)
     if is_reserved_slug(base) {
         base.push("_x")
@@ -157,7 +157,7 @@ pub fn unique_slug(state: AppState, name: str) -> str needs { std.sys.Host } fai
     }
 }
 
-pub fn create_project_inner(state: AppState, name: str, mode: str, dsn: Option<str>, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+pub fn create_project_inner(state: AppState, name: str, mode: str, dsn: Option<str>, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
     let trimmed: str = name.trim().clone()
     if trimmed.is_empty() || std.text.char_count(trimmed) > 80u64 || has_control_chars(trimmed) {
         fail AppError.BadRequest { msg: "name must be between 1 and 80 characters without control characters" }
@@ -198,8 +198,8 @@ pub fn create_project_inner(state: AppState, name: str, mode: str, dsn: Option<s
     let dsn_dec: str = project_dsn(state.master_key, project)?
     let _jwt: [u8; 32] = decode_jwt_secret(state.master_key, project)?
     let run_res: std.Result<bool, AppError> = try {
-        let pool: sql.pg.Pool = project_open_pool(dsn_dec)?
-        project_close_pool(move pool)
+        let pool: sql.pg.Pool = project_pool_acquire(state, project.id.clone(), dsn_dec)?
+        defer project_pool_return(state, project.id.clone(), move pool)
         true
     }
     match run_res {
@@ -217,7 +217,7 @@ pub fn create_project_inner(state: AppState, name: str, mode: str, dsn: Option<s
     project_json(reloaded, state.config.public_url)
 }
 
-pub fn h_admin_create_project(state: AppState, req: http.Request) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_create_project(state: AppState, req: http.Request) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let body: std.json.Value = json_body_value(req)?
     let name: str = match jget_str(body, "name") {
@@ -231,8 +231,9 @@ pub fn h_admin_create_project(state: AppState, req: http.Request) -> http.Respon
     http.Response.json(201u16, project)
 }
 
-pub fn delete_project_inner(state: AppState, id: str, actor: str, ip: Option<str>) -> () needs { std.sys.Host } fails { AppError } {
+pub fn delete_project_inner(state: AppState, id: str, actor: str, ip: Option<str>) -> () needs { WorkerHost, MetaDb } fails { AppError } {
     let project: Project = admin_load_project(state, id)?
+    project_pool_evict(state, project.id.clone())
     match project.pg_admin_url_encrypted {
         .Some(_) => {
             let url_r: std.Result<Option<str>, AppError> = try { project_pg_admin_url(state.master_key, project)? }
@@ -258,7 +259,7 @@ pub fn delete_project_inner(state: AppState, id: str, actor: str, ip: Option<str
     let _ = meta_audit(state.meta_path, actor, "project.delete", .Some(project.id.clone()), .Some(project.slug.clone()), ip)
 }
 
-pub fn h_admin_delete_project(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_delete_project(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let ip: Option<str> = audit_ip(state, req)
     delete_project_inner(state, id, "admin", ip)?
@@ -406,7 +407,7 @@ fn bounded_int(value: std.json.Value, field: str, min: i64, max: i64) -> i64 fai
     number
 }
 
-pub fn h_admin_update_project_settings(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_update_project_settings(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let project: Project = admin_load_project(state, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -490,10 +491,12 @@ pub fn h_admin_update_project_settings(state: AppState, req: http.Request, id: s
     http.Response.json(200u16, project_json(project2, state.config.public_url))
 }
 
-pub fn h_admin_list_tables(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_tables(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             introspect_tables()?
@@ -501,20 +504,20 @@ pub fn h_admin_list_tables(state: AppState, req: http.Request, id: str) -> http.
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_describe_table(state: AppState, req: http.Request, id: str, schema: str, table: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_describe_table(state: AppState, req: http.Request, id: str, schema: str, table: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             introspect_columns(schema, table)?
@@ -522,17 +525,15 @@ pub fn h_admin_describe_table(state: AppState, req: http.Request, id: str, schem
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -541,7 +542,9 @@ pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Resp
         .None => fail AppError.BadRequest { msg: "sql is required" },
     }
     let read_only: bool = jget_bool(body, "read_only") ?? true
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             execute_sql(proj, sql_text, read_only)?
@@ -549,7 +552,6 @@ pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Resp
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             let audit_sql: str = take_chars(redact_sql_literals(sql_text), 500u64)
             let action: str = if read_only { "sql.read" } else { "sql.write" }
             let ip: Option<str> = audit_ip(state, req)
@@ -557,18 +559,19 @@ pub fn h_admin_run_sql(state: AppState, req: http.Request, id: str) -> http.Resp
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_list_migrations(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_migrations(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let project: Project = admin_load_project(state, id)?
     let rt: std.Result<std.json.Value, AppError> = try {
         let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
-        let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+        let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+        let pool_pid: str = proj.project.id.clone()
+        defer project_pool_return(state, pool_pid.clone(), move pool)
         let r2: std.Result<std.json.Value, AppError> = try {
             provide { sql.pg.Pooled(pool) } {
                 let txt: str = db_scalar<str>("SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'checksum', checksum, 'applied_at', applied_at) ORDER BY applied_at), '[]'::jsonb)::text FROM rustbase.migrations", [])?
@@ -577,11 +580,9 @@ pub fn h_admin_list_migrations(state: AppState, req: http.Request, id: str) -> h
         }
         match r2 {
             .Ok(v) => {
-                project_close_pool(move pool)
                 v
             },
             .Err(e) => {
-                project_close_pool(move pool)
                 fail e
             },
         }
@@ -625,7 +626,7 @@ fn migration_already_json(id: str, name: str, checksum: str, applied_at: str) ->
     jobj(move pairs)
 }
 
-fn pg_simple(mut conn: pg.Conn, sql_text: str) -> std.Result<Vec<pg.QueryResult>, AppError> needs { std.sys.Host } {
+fn pg_simple(mut conn: pg.Conn, sql_text: str) -> std.Result<Vec<pg.QueryResult>, AppError> needs { WorkerHost, MetaDb } {
     let r: std.Result<Vec<pg.QueryResult>, pg.Error> = try { .Ok(conn.simple_query(sql_text)?) } catch { e => .Err(move e) }
     match r {
         .Ok(v) => .Ok(v),
@@ -633,7 +634,7 @@ fn pg_simple(mut conn: pg.Conn, sql_text: str) -> std.Result<Vec<pg.QueryResult>
     }
 }
 
-fn pg_exec_simple(mut conn: pg.Conn, sql_text: str) -> Vec<pg.QueryResult> needs { std.sys.Host } fails { AppError } {
+fn pg_exec_simple(mut conn: pg.Conn, sql_text: str) -> Vec<pg.QueryResult> needs { WorkerHost, MetaDb } fails { AppError } {
     let r: std.Result<Vec<pg.QueryResult>, AppError> = pg_simple(mut conn, sql_text)
     match r {
         .Ok(v) => v,
@@ -695,7 +696,7 @@ fn first_cell(move res: Vec<pg.QueryResult>) -> Option<str> {
     .None
 }
 
-fn pg_connect_dsn(dsn: str) -> pg.Conn needs { std.sys.Host } fails { AppError } {
+fn pg_connect_dsn(dsn: str) -> pg.Conn needs { WorkerHost, MetaDb } fails { AppError } {
     let r: std.Result<pg.Conn, pg.Error> = try {
         let cfg: pg.Config = pg.Config.from_url(dsn)?
         pg.connect(cfg)?
@@ -706,7 +707,7 @@ fn pg_connect_dsn(dsn: str) -> pg.Conn needs { std.sys.Host } fails { AppError }
     }
 }
 
-fn migration_run_conn(state: AppState, mut conn: pg.Conn, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+fn migration_run_conn(state: AppState, mut conn: pg.Conn, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
     let checksum: str = sha256_hex(sql_text)
     match meta_find_migration(state.meta_path, proj.project.id, name)? {
         .Some(ex) => {
@@ -778,7 +779,7 @@ fn migration_run_conn(state: AppState, mut conn: pg.Conn, proj: ProjectCtx, name
     jobj(move pairs)
 }
 
-pub fn apply_migration_inner(state: AppState, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn apply_migration_inner(state: AppState, proj: ProjectCtx, name: str, sql_text: str, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     if name.trim().is_empty() {
         fail AppError.BadRequest { msg: "migration name is required" }
     }
@@ -814,7 +815,7 @@ pub fn apply_migration_inner(state: AppState, proj: ProjectCtx, name: str, sql_t
     }
 }
 
-pub fn h_admin_apply_migration(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_apply_migration(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -827,7 +828,9 @@ pub fn h_admin_apply_migration(state: AppState, req: http.Request, id: str) -> h
         .None => fail AppError.BadRequest { msg: "sql is required" },
     }
     let ip: Option<str> = audit_ip(state, req)
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             apply_migration_inner(state, proj, name, sql_text, "admin", ip)?
@@ -835,17 +838,15 @@ pub fn h_admin_apply_migration(state: AppState, req: http.Request, id: str) -> h
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(201u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_list_keys(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_keys(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let project: Project = admin_load_project(state, id)?
     let rows: Vec<ApiKeyRow> = meta_list_api_keys(state.meta_path, project.id)?
@@ -863,7 +864,7 @@ pub fn h_admin_list_keys(state: AppState, req: http.Request, id: str) -> http.Re
     http.Response.json(200u16, jarr(move items))
 }
 
-pub fn create_api_key_inner(state: AppState, proj: ProjectCtx, name: str, role: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host } fails { AppError } {
+pub fn create_api_key_inner(state: AppState, proj: ProjectCtx, name: str, role: str, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb } fails { AppError } {
     let r: DbRole = match parse_db_role(role) {
         .Some(v) => v,
         .None => fail AppError.BadRequest { msg: "role must be anon, authenticated or service" },
@@ -885,7 +886,7 @@ pub fn create_api_key_inner(state: AppState, proj: ProjectCtx, name: str, role: 
     jobj(move pairs)
 }
 
-pub fn h_admin_create_key(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_create_key(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -896,7 +897,7 @@ pub fn h_admin_create_key(state: AppState, req: http.Request, id: str) -> http.R
     http.Response.json(201u16, v)
 }
 
-pub fn h_admin_delete_key(state: AppState, req: http.Request, id: str, key_id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_delete_key(state: AppState, req: http.Request, id: str, key_id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let project: Project = admin_load_project(state, id)?
     let removed: bool = meta_delete_api_key(state.meta_path, project.id, key_id)?
@@ -912,10 +913,12 @@ pub fn list_users_inner() -> str needs { sql.Db, sql.pg.Pg } fails { AppError } 
     db_scalar<str>("SELECT COALESCE(jsonb_agg(to_jsonb(_rb) ORDER BY _rb.created_at DESC), '[]'::jsonb)::text FROM (SELECT id, email, created_at, last_sign_in_at, raw_user_meta_data AS user_metadata, raw_app_meta_data AS app_metadata FROM auth.users) _rb", [])?
 }
 
-pub fn h_admin_list_users(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_users(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             let txt: str = list_users_inner()?
@@ -924,17 +927,15 @@ pub fn h_admin_list_users(state: AppState, req: http.Request, id: str) -> http.R
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn create_user_inner(state: AppState, proj: ProjectCtx, email: str, password: str, data: std.json.Value, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn create_user_inner(state: AppState, proj: ProjectCtx, email: str, password: str, data: std.json.Value, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let lower: str = to_ascii_lower(email.trim())
     if !is_valid_email(lower) {
         fail AppError.BadRequest { msg: "invalid email address" }
@@ -964,7 +965,7 @@ pub fn create_user_inner(state: AppState, proj: ProjectCtx, email: str, password
     user
 }
 
-pub fn h_admin_create_user(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_create_user(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -978,7 +979,9 @@ pub fn h_admin_create_user(state: AppState, req: http.Request, id: str) -> http.
     }
     let data: std.json.Value = jget_opt(body, "data") ?? jobj(Vec.new<(str, std.json.Value)>())
     let ip: Option<str> = audit_ip(state, req)
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             create_user_inner(state, proj, email, password, data, "admin", ip)?
@@ -986,20 +989,20 @@ pub fn h_admin_create_user(state: AppState, req: http.Request, id: str) -> http.
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(201u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_list_buckets(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_list_buckets(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             list_buckets_direct(proj)?
@@ -1007,17 +1010,15 @@ pub fn h_admin_list_buckets(state: AppState, req: http.Request, id: str) -> http
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_create_bucket(state: AppState, req: http.Request, id: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_create_bucket(state: AppState, req: http.Request, id: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let body: std.json.Value = json_body_value(req)?
@@ -1028,7 +1029,9 @@ pub fn h_admin_create_bucket(state: AppState, req: http.Request, id: str) -> htt
     validate_bucket(name)?
     let public: bool = jget_bool(body, "public") ?? false
     let ip: Option<str> = audit_ip(state, req)
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             let bucket: std.json.Value = create_bucket_direct(proj, name, public)?
@@ -1045,17 +1048,15 @@ pub fn h_admin_create_bucket(state: AppState, req: http.Request, id: str) -> htt
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(201u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn enable_realtime_inner(state: AppState, proj: ProjectCtx, table: str, actor: str, ip: Option<str>) -> std.json.Value needs { std.sys.Host, sql.Db, sql.pg.Pg } fails { AppError } {
+pub fn enable_realtime_inner(state: AppState, proj: ProjectCtx, table: str, actor: str, ip: Option<str>) -> std.json.Value needs { WorkerHost, MetaDb, sql.Db, sql.pg.Pg } fails { AppError } {
     let (schema, table_name): (str, str) = parse_table_ref(table)?
     let table_sql: str = table_ref_sql(schema, table_name)?
     let exists: bool = db_scalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2 AND table_type = 'BASE TABLE')", [sql.text(schema), sql.text(table_name)])?
@@ -1073,11 +1074,13 @@ pub fn enable_realtime_inner(state: AppState, proj: ProjectCtx, table: str, acto
     jobj(move pairs)
 }
 
-pub fn h_admin_enable_realtime(state: AppState, req: http.Request, id: str, table: str) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_enable_realtime(state: AppState, req: http.Request, id: str, table: str) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let proj: ProjectCtx = load_project_by_id(state.meta_path, state.master_key, id)?
     let ip: Option<str> = audit_ip(state, req)
-    let pool: sql.pg.Pool = project_open_pool(proj.dsn)?
+    let pool: sql.pg.Pool = project_pool_acquire(state, proj.project.id.clone(), proj.dsn.clone())?
+    let pool_pid: str = proj.project.id.clone()
+    defer project_pool_return(state, pool_pid.clone(), move pool)
     let res: std.Result<std.json.Value, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
             enable_realtime_inner(state, proj, table, "admin", ip)?
@@ -1085,17 +1088,15 @@ pub fn h_admin_enable_realtime(state: AppState, req: http.Request, id: str, tabl
     }
     match res {
         .Ok(v) => {
-            project_close_pool(move pool)
             http.Response.json(200u16, v)
         },
         .Err(e) => {
-            project_close_pool(move pool)
             fail e
         },
     }
 }
 
-pub fn h_admin_audit_log(state: AppState, req: http.Request, params: Vec<(str, str)>) -> http.Response needs { std.sys.Host } fails { AppError } {
+pub fn h_admin_audit_log(state: AppState, req: http.Request, params: Vec<(str, str)>) -> http.Response needs { WorkerHost, MetaDb } fails { AppError } {
     require_admin(state, req)?
     let limit_raw: i64 = match qget(params, "limit") {
         .Some(v) => parse_i64_opt(v) ?? 100i64,

@@ -213,7 +213,7 @@ fn open_pg_pool(dsn: str) -> sql.pg.Pool fails { AppError } {
     }
 }
 
-fn close_pg_pool(move pool: sql.pg.Pool) needs { std.sys.Host } {
+fn close_pg_pool(move pool: sql.pg.Pool) needs { WorkerHost } {
     sql.pg.Pool.close(move pool)
 }
 
@@ -271,7 +271,7 @@ fn role_exists(role: str) -> bool needs { sql.Db, sql.pg.Pg } fails { AppError }
     }
 }
 
-fn provision_bootstrap(owner_dsn: str, slug: str) -> () needs { std.sys.Host } fails { AppError } {
+fn provision_bootstrap(owner_dsn: str, slug: str) -> () needs { WorkerHost, MetaDb } fails { AppError } {
     let opool: sql.pg.Pool = open_pg_pool(owner_dsn)?
     let res: std.Result<(), AppError> = try {
         provide { sql.pg.Pooled(opool) } {
@@ -285,7 +285,7 @@ fn provision_bootstrap(owner_dsn: str, slug: str) -> () needs { std.sys.Host } f
     }
 }
 
-pub fn provision_create(admin_url: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { std.sys.Host } fails { AppError } {
+pub fn provision_create(admin_url: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { WorkerHost, MetaDb } fails { AppError } {
     validate_slug(slug)?
     let db_name: str = "rb_${slug}"
     let owner_role: str = "rb_${slug}_owner"
@@ -343,7 +343,7 @@ pub fn provision_create(admin_url: str, master_key: [u8; 32], name: str, slug: s
     }
 }
 
-pub fn provision_attach_external(dsn: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { std.sys.Host } fails { AppError } {
+pub fn provision_attach_external(dsn: str, master_key: [u8; 32], name: str, slug: str) -> Project needs { WorkerHost, MetaDb } fails { AppError } {
     validate_slug(slug)?
     let pool: sql.pg.Pool = open_pg_pool(dsn)?
     let res: std.Result<Project, AppError> = try {
@@ -388,7 +388,7 @@ pub fn provision_attach_external(dsn: str, master_key: [u8; 32], name: str, slug
     }
 }
 
-pub fn provision_destroy(admin_url: str, slug: str, db_name: str) -> () needs { std.sys.Host } fails { AppError } {
+pub fn provision_destroy(admin_url: str, slug: str, db_name: str) -> () needs { WorkerHost, MetaDb } fails { AppError } {
     validate_slug(slug)?
     let pool: sql.pg.Pool = open_pg_pool(admin_url)?
     let res: std.Result<(), AppError> = try {
@@ -424,7 +424,7 @@ struct PgInfo {
     db: str,
 }
 
-pub fn provision_test_connection(dsn: str) -> str needs { std.sys.Host } fails { AppError } {
+pub fn provision_test_connection(dsn: str) -> str needs { WorkerHost } fails { AppError } {
     let pool: sql.pg.Pool = open_pg_pool(dsn)?
     let res: std.Result<str, AppError> = try {
         provide { sql.pg.Pooled(pool) } {
